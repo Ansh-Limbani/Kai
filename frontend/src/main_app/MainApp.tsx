@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AudioLines,
   Bot,
   Brain,
   Check,
-  ChevronDown,
   Eye,
   EyeOff,
   FileText,
@@ -103,6 +103,7 @@ export const MainApp: React.FC = () => {
   const [newProjName, setNewProjName] = useState("");
   const [newProjPath, setNewProjPath] = useState("");
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [liveProviderModels, setLiveProviderModels] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -237,6 +238,22 @@ export const MainApp: React.FC = () => {
   }, [searchQuery, selectedProjectId]);
 
   useEffect(() => {
+    if (!settings?.ai.provider) return;
+    let active = true;
+    void kaiApi
+      .getProviderModels(settings.ai.provider)
+      .then((res) => {
+        if (active) setLiveProviderModels(res.models);
+      })
+      .catch(() => {
+        if (active) setLiveProviderModels(providerCatalog[settings.ai.provider]?.models ?? []);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings?.ai.provider, providerCatalog]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, pendingConfirmations.length]);
 
@@ -293,12 +310,15 @@ export const MainApp: React.FC = () => {
       setAttachments([]);
     }
     setIsStreaming(true);
+    const shouldSpeak = Boolean(
+      settings?.voice.tts_enabled && !voice?.tts_muted && (settings?.voice.speak_text_replies || voice?.live_voice)
+    );
     await kaiApi.sendMessage({
       conversation_id: cid,
       text: txt || "Please inspect the attached files.",
       attachments: atts,
       source: "main",
-      speak_reply: false,
+      speak_reply: shouldSpeak,
     });
   };
 
@@ -334,7 +354,11 @@ export const MainApp: React.FC = () => {
     }
   };
 
-  const currentModels = settings ? providerCatalog[settings.ai.provider]?.models ?? [] : [];
+  const currentModels = settings
+    ? liveProviderModels.length > 0
+      ? liveProviderModels
+      : providerCatalog[settings.ai.provider]?.models ?? []
+    : [];
 
   return (
     <div className="w-full h-full flex bg-[#0d0e13] text-slate-100 overflow-hidden">
@@ -541,10 +565,31 @@ export const MainApp: React.FC = () => {
               </div>
             </div>
 
-            {/* Model Switcher */}
+            {/* Provider + Model Switcher */}
             {settings && (
-              <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs">
-                <span className="text-amber-300 font-medium">{settings.ai.provider}</span>
+              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs">
+                <select
+                  value={settings.ai.provider}
+                  onChange={(e) => {
+                    const nextProv = e.target.value;
+                    const firstModel = providerCatalog[nextProv]?.models[0] ?? settings.ai.model;
+                    void handleSaveSettings({
+                      ...settings,
+                      ai: { ...settings.ai, provider: nextProv, model: firstModel },
+                    });
+                  }}
+                  className="bg-transparent text-amber-300 font-semibold focus:outline-none cursor-pointer"
+                  title="Switch AI Provider"
+                >
+                  {Object.keys(providerCatalog).map((p) => (
+                    <option key={p} value={p} className="bg-[#161820] text-slate-100">
+                      {p}
+                    </option>
+                  ))}
+                  <option value="Custom" className="bg-[#161820] text-slate-100">
+                    Custom
+                  </option>
+                </select>
                 <span className="text-slate-500">/</span>
                 <select
                   value={settings.ai.model}
@@ -554,7 +599,8 @@ export const MainApp: React.FC = () => {
                       ai: { ...settings.ai, model: e.target.value },
                     })
                   }
-                  className="bg-transparent text-slate-200 focus:outline-none max-w-[190px]"
+                  className="bg-transparent text-slate-200 focus:outline-none max-w-[210px] cursor-pointer"
+                  title="Switch AI Model"
                 >
                   {!currentModels.includes(settings.ai.model) && (
                     <option value={settings.ai.model} className="bg-[#161820]">
@@ -567,14 +613,41 @@ export const MainApp: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none" />
               </div>
             )}
           </div>
 
           {/* Live Voice, Companion & Safety Controls */}
           <div className="flex items-center gap-2">
-            {/* Visible Microphone State */}
+            {/* Instant Real-Time Duplex Voice Chat Button */}
+            <button
+              onClick={() =>
+                voice?.live_voice ? void kaiApi.stopLiveVoice() : void kaiApi.startLiveVoice()
+              }
+              title={
+                voice?.live_voice
+                  ? "End real-time voice conversation"
+                  : "Start instant real-time voice conversation (no send button needed)"
+              }
+              className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-2 transition ${
+                voice?.live_voice
+                  ? "bg-emerald-500/22 border-emerald-400/50 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.2)]"
+                  : "bg-amber-500/12 border-amber-400/30 text-amber-200 hover:bg-amber-500/20"
+              }`}
+            >
+              <AudioLines className={`w-3.5 h-3.5 ${voice?.live_voice ? "animate-pulse text-emerald-300" : "text-amber-300"}`} />
+              <span>{voice?.live_voice ? "Live Voice On" : "Live Voice"}</span>
+              {voice?.live_voice && (
+                <span className="w-6 h-1.5 rounded-full bg-black/40 overflow-hidden">
+                  <span
+                    className="block h-full bg-emerald-400 transition-all duration-75"
+                    style={{ width: `${Math.min(100, Math.round(micLevel * 100))}%` }}
+                  />
+                </span>
+              )}
+            </button>
+
+            {/* Visible Wake-Word Background Mic State */}
             <button
               onClick={() =>
                 voice?.background_listening
@@ -583,30 +656,24 @@ export const MainApp: React.FC = () => {
               }
               title={
                 voice?.background_listening
-                  ? "Hey KAI background listening is ON — click to pause"
-                  : "Enable opt-in Hey KAI background listening"
+                  ? "Hey KAI wake word is ON — click to pause"
+                  : "Enable opt-in Hey KAI wake-word listening"
               }
-              className={`px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition ${
-                voice?.mic_active
+              className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition ${
+                voice?.background_listening
                   ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
                   : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/8"
               }`}
             >
-              {voice?.mic_active ? (
+              {voice?.background_listening ? (
                 <>
                   <Mic className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
-                  <span>Hey KAI On</span>
-                  <span className="w-6 h-1.5 rounded-full bg-black/40 overflow-hidden">
-                    <span
-                      className="block h-full bg-amber-400 transition-all duration-75"
-                      style={{ width: `${Math.min(100, Math.round(micLevel * 100))}%` }}
-                    />
-                  </span>
+                  <span className="hidden lg:inline">Hey KAI</span>
                 </>
               ) : (
                 <>
                   <MicOff className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden md:inline">Mic Off</span>
+                  <span className="hidden xl:inline">Wake Off</span>
                 </>
               )}
             </button>
@@ -899,8 +966,37 @@ export const MainApp: React.FC = () => {
               </div>
             </div>
 
-            {/* Composer */}
-            <div className="px-4 sm:px-8 pb-5 pt-2">
+            {/* Live Voice Banner & Composer */}
+            <div className="px-4 sm:px-8 pb-5 pt-2 space-y-2">
+              {voice?.live_voice && (
+                <div className="max-w-3xl mx-auto px-4 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-400/30 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3">
+                    <AudioLines className="w-4 h-4 text-emerald-300 animate-pulse" />
+                    <div>
+                      <div className="font-semibold text-emerald-200">
+                        {voice.is_speaking
+                          ? "KAI is speaking — just talk anytime to interrupt"
+                          : "Real-Time Voice Active — speak naturally, no buttons needed"}
+                      </div>
+                      <div className="text-[11px] text-emerald-300/80">{companion.message}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-16 h-2 rounded-full bg-black/40 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-75"
+                        style={{ width: `${Math.min(100, Math.round(micLevel * 100))}%` }}
+                      />
+                    </div>
+                    <button
+                      onClick={() => void kaiApi.stopLiveVoice()}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-medium"
+                    >
+                      End Voice
+                    </button>
+                  </div>
+                </div>
+              )}
               <div
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
@@ -968,17 +1064,17 @@ export const MainApp: React.FC = () => {
                     </button>
                     <button
                       onClick={() =>
-                        voice?.ptt_active ? void kaiApi.stopPushToTalk() : void kaiApi.startPushToTalk()
+                        voice?.live_voice ? void kaiApi.stopLiveVoice() : void kaiApi.startLiveVoice()
                       }
                       className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
-                        voice?.ptt_active
-                          ? "bg-amber-500 text-slate-950 font-semibold animate-pulse"
+                        voice?.live_voice
+                          ? "bg-emerald-500 text-slate-950 font-semibold animate-pulse"
                           : "hover:bg-white/8 text-slate-300"
                       }`}
-                      title="Push-to-Talk voice input"
+                      title="Toggle instant hands-free Real-Time Voice Chat"
                     >
-                      {voice?.ptt_active ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-4 h-4" />}
-                      <span>{voice?.ptt_active ? "Finish Speaking" : "Voice"}</span>
+                      <AudioLines className="w-4 h-4" />
+                      <span>{voice?.live_voice ? "Live Voice On" : "Live Voice"}</span>
                     </button>
                   </div>
 

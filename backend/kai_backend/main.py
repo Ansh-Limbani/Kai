@@ -5,11 +5,13 @@ import asyncio
 import os
 import shutil
 import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -92,6 +94,13 @@ class ApiKeyUpdate(BaseModel):
     api_key: str
 
 
+class ProviderTestRequest(BaseModel):
+    provider: str
+    model: str
+    api_key: str = ""
+    custom_base_url: str = ""
+
+
 class ConfirmationResolve(BaseModel):
     approved: bool
     edited_payload: dict[str, Any] = {}
@@ -150,18 +159,29 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     orchestrator_holder: dict[str, AiOrchestrator] = {}
     voice_holder: dict[str, VoiceEngine] = {}
 
-    async def handle_voice_command(text: str) -> None:
+    async def handle_voice_command(text: str, _live: bool = False) -> None:
         orch = orchestrator_holder["orch"]
         convs = db.list_conversations()
         cid = convs[0]["id"] if convs else db.create_conversation("Voice Session")["id"]
+        voice_cfg = db.get_settings().voice
         await orch.handle_user_message(
             conversation_id=cid,
             text=text,
             source="voice",
-            speak_reply=True,
+            speak_reply=voice_cfg.tts_enabled and not voice_cfg.tts_muted,
         )
 
-    voice = VoiceEngine(db=db, broadcaster=broadcast_with_companion_cache, on_command=handle_voice_command)
+    async def handle_barge_in() -> None:
+        orch = orchestrator_holder.get("orch")
+        if orch:
+            await orch.cancel_all_runs()
+
+    voice = VoiceEngine(
+        db=db,
+        broadcaster=broadcast_with_companion_cache,
+        on_command=handle_voice_command,
+        on_barge_in=handle_barge_in,
+    )
     voice_holder["voice"] = voice
 
     orch = AiOrchestrator(
@@ -171,6 +191,8 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         security=security,
         broadcaster=broadcast_with_companion_cache,
         tts_callback=voice.speak,
+        tts_begin_turn=voice.begin_speech_turn,
+        tts_enqueue=voice.enqueue_speech,
     )
     orchestrator_holder["orch"] = orch
 
@@ -260,6 +282,74 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         await broadcast_with_companion_cache({"type": "providers_updated", "configured_providers": configured})
         return {"ok": True, "configured_providers": configured}
 
+    @app.get("/api/providers/{provider}/models", dependencies=[Depends(require_auth)])
+    async def fetch_provider_models(provider: str) -> dict[str, Any]:
+        fallback = list((PROVIDER_CATALOG.get(provider) or {}).get("models", []))
+        info = PROVIDER_CATALOG.get(provider)
+        if not info:
+            return {"models": fallback, "live": False}
+        base = info["base_url"]
+        api_key = db.get_api_key(provider)
+        headers: dict[str, str] = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(f"{base}/models", headers=headers)
+                if resp.status_code != 200:
+                    return {"models": fallback, "live": False}
+                raw_ids = [str(m.get("id", "")) for m in resp.json().get("data", []) if m.get("id")]
+                # Filter non-chat models (whisper, tts/orpheus, guard, embed, clip)
+                skip_tokens = ("whisper", "orpheus", "guard", "embed", "nvclip", "safety", "synthetic-video")
+                chat_ids = [mid for mid in raw_ids if not any(tok in mid.lower() for tok in skip_tokens)]
+                if provider == "OpenRouter":
+                    # Prioritize curated models + free models at top for instant usability
+                    free_top = [m for m in chat_ids if m.endswith(":free")][:25]
+                    merged = list(dict.fromkeys([*fallback, *free_top, *chat_ids[:60]]))
+                    return {"models": merged, "live": True}
+                merged = list(dict.fromkeys([*fallback, *sorted(chat_ids)]))
+                return {"models": merged, "live": True}
+        except Exception:
+            return {"models": fallback, "live": False}
+
+    @app.post("/api/providers/test", dependencies=[Depends(require_auth)])
+    async def test_provider_connection(payload: ProviderTestRequest) -> dict[str, Any]:
+        provider = payload.provider.strip()
+        model = payload.model.strip()
+        api_key = payload.api_key.strip() or db.get_api_key(provider)
+        if provider == "Custom" and payload.custom_base_url.strip():
+            base = payload.custom_base_url.strip().rstrip("/")
+        else:
+            info = PROVIDER_CATALOG.get(provider) or PROVIDER_CATALOG["Groq"]
+            base = info["base_url"]
+        if not api_key and provider != "Ollama":
+            return {"ok": False, "error": f"No API key configured for {provider}."}
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if provider == "OpenRouter":
+            headers["HTTP-Referer"] = "https://kai.desktop"
+            headers["X-Title"] = "KAI Desktop"
+        t0 = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    f"{base}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Say KAI ready in 2 words."}],
+                        "max_tokens": 25,
+                    },
+                )
+                ms = round((time.perf_counter() - t0) * 1000)
+                if resp.status_code >= 400:
+                    return {"ok": False, "latency_ms": ms, "error": f"HTTP {resp.status_code}: {resp.text[:250]}"}
+                content = str(resp.json()["choices"][0]["message"]["content"] or "").strip()
+                return {"ok": True, "latency_ms": ms, "reply": content}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     # --- Projects ---
     @app.get("/api/projects", dependencies=[Depends(require_auth)])
     def list_projects() -> list[dict[str, Any]]:
@@ -319,13 +409,18 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
             convs = db.list_conversations()
             cid = convs[0]["id"] if convs else db.create_conversation("New Chat")["id"]
 
+        voice_cfg = db.get_settings().voice
+        should_speak = payload.speak_reply or (
+            voice_cfg.tts_enabled and not voice_cfg.tts_muted and voice_cfg.speak_text_replies
+        )
+
         async def _run() -> None:
             await orch.handle_user_message(
                 conversation_id=cid,
                 text=payload.text,
                 attachments=payload.attachments,
                 source=payload.source,
-                speak_reply=payload.speak_reply,
+                speak_reply=should_speak,
             )
 
         asyncio.create_task(_run())
@@ -408,6 +503,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         security.trigger_emergency_stop()
         await orch.cancel_all_runs()
         voice.stop_speaking()
+        await voice.stop_live_voice()
         await voice.stop_background_listening()
         await broadcast_with_companion_cache(
             {
@@ -430,6 +526,14 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     @app.get("/api/voice/voices", dependencies=[Depends(require_auth)])
     def voice_list() -> list[dict[str, str]]:
         return voice.list_voices()
+
+    @app.post("/api/voice/live/start", dependencies=[Depends(require_auth)])
+    async def voice_live_start() -> dict[str, Any]:
+        return await voice.start_live_voice()
+
+    @app.post("/api/voice/live/stop", dependencies=[Depends(require_auth)])
+    async def voice_live_stop() -> dict[str, Any]:
+        return await voice.stop_live_voice()
 
     @app.post("/api/voice/background/start", dependencies=[Depends(require_auth)])
     async def voice_bg_start() -> dict[str, Any]:

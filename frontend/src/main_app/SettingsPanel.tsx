@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Cpu, KeyRound, Mic, Monitor, ShieldCheck, Volume2 } from "lucide-react";
+import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2 } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import { listMonitors, type MonitorInfo } from "../shared/tauriBridge";
@@ -31,12 +31,35 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [voices, setVoices] = useState<{ id: string; label: string; engine: string }[]>([]);
   const [devices, setDevices] = useState<{ index: number; name: string }[]>([]);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingModel, setTestingModel] = useState(false);
 
   useEffect(() => {
     void kaiApi.getVoices().then(setVoices).catch(() => {});
     void kaiApi.getVoiceDevices().then(setDevices).catch(() => {});
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingModels(true);
+    void kaiApi
+      .getProviderModels(settings.ai.provider)
+      .then((res) => {
+        if (active) setLiveModels(res.models);
+      })
+      .catch(() => {
+        if (active) setLiveModels(providerCatalog[settings.ai.provider]?.models ?? []);
+      })
+      .finally(() => {
+        if (active) setLoadingModels(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings.ai.provider, providerCatalog]);
 
   const update = (patch: Partial<KaiFullSettings>) => {
     void onSaveSettings({ ...settings, ...patch });
@@ -55,7 +78,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     });
   };
 
-  const modelsForProvider = providerCatalog[settings.ai.provider]?.models ?? [];
+  const modelsForProvider = liveModels.length > 0 ? liveModels : providerCatalog[settings.ai.provider]?.models ?? [];
   const hasSavedKey = configuredProviders.includes(settings.ai.provider.toLowerCase());
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
@@ -261,6 +284,31 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               />
             </label>
 
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+              <span>Auto-Speak Typed Chat Replies</span>
+              <input
+                type="checkbox"
+                checked={settings.voice.speak_text_replies}
+                onChange={(e) => update({ voice: { ...settings.voice, speak_text_replies: e.target.checked } })}
+                className="accent-amber-500 w-4 h-4"
+              />
+            </label>
+
+            <div>
+              <label className="block text-slate-300 mb-1">Voice Engine Speed Profile</label>
+              <select
+                value={settings.voice.tts_engine}
+                onChange={(e) =>
+                  update({ voice: { ...settings.voice, tts_engine: e.target.value as "auto" | "edge" | "sapi" } })
+                }
+                className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+              >
+                <option value="auto">Auto (Natural Neural Voice)</option>
+                <option value="sapi">Instant Offline Windows Voice (Lowest Latency)</option>
+                <option value="edge">Microsoft Neural Cloud Voice</option>
+              </select>
+            </div>
+
             <div>
               <div className="flex justify-between text-slate-300 mb-1">
                 <span>Wake-Word Sensitivity</span>
@@ -376,21 +424,84 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
 
             <div>
-              <label className="block text-slate-300 mb-1">Model</label>
-              <div className="flex gap-2">
-                <input
-                  list="kai-model-suggestions"
-                  value={settings.ai.model}
-                  onChange={(e) => update({ ai: { ...settings.ai, model: e.target.value } })}
-                  className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
-                />
-                <datalist id="kai-model-suggestions">
-                  {modelsForProvider.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-slate-300">Model</label>
+                <button
+                  onClick={async () => {
+                    setLoadingModels(true);
+                    try {
+                      const res = await kaiApi.getProviderModels(settings.ai.provider);
+                      setLiveModels(res.models);
+                    } finally {
+                      setLoadingModels(false);
+                    }
+                  }}
+                  className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingModels ? "animate-spin" : ""}`} /> Refresh Models
+                </button>
               </div>
+              <div className="flex gap-2">
+                <select
+                  value={modelsForProvider.includes(settings.ai.model) ? settings.ai.model : "__custom__"}
+                  onChange={(e) => {
+                    if (e.target.value !== "__custom__") {
+                      update({ ai: { ...settings.ai, model: e.target.value } });
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+                >
+                  {modelsForProvider.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                  {!modelsForProvider.includes(settings.ai.model) && (
+                    <option value="__custom__">Custom: {settings.ai.model}</option>
+                  )}
+                </select>
+              </div>
+              <input
+                value={settings.ai.model}
+                onChange={(e) => update({ ai: { ...settings.ai, model: e.target.value } })}
+                placeholder="Or enter exact model ID..."
+                className="mt-2 w-full px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[11px] text-slate-200"
+              />
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <button
+              onClick={async () => {
+                setTestingModel(true);
+                setTestResult(null);
+                try {
+                  const res = await kaiApi.testProvider({
+                    provider: settings.ai.provider,
+                    model: settings.ai.model,
+                    api_key: apiKeyInput,
+                    custom_base_url: settings.ai.custom_base_url,
+                  });
+                  setTestResult(
+                    res.ok
+                      ? { ok: true, text: `Connected (${res.latency_ms}ms): "${res.reply}"` }
+                      : { ok: false, text: res.error || "Connection test failed" }
+                  );
+                } finally {
+                  setTestingModel(false);
+                }
+              }}
+              disabled={testingModel}
+              className="px-3.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 text-slate-100 flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>{testingModel ? "Testing..." : "Test Selected Model"}</span>
+            </button>
+            {testResult && (
+              <span className={`text-[11px] truncate ${testResult.ok ? "text-emerald-400" : "text-rose-400"}`}>
+                {testResult.text}
+              </span>
+            )}
           </div>
 
           {settings.ai.provider === "Custom" && (

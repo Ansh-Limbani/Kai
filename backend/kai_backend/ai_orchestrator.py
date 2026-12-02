@@ -31,6 +31,8 @@ class AiOrchestrator:
         security: SecurityGate,
         broadcaster: Callable[[dict[str, Any]], Awaitable[None]],
         tts_callback: Callable[[str], Awaitable[None]] | None = None,
+        tts_begin_turn: Callable[[], int] | None = None,
+        tts_enqueue: Callable[[str, int], None] | None = None,
     ) -> None:
         self.db = db
         self.memory = memory
@@ -38,6 +40,8 @@ class AiOrchestrator:
         self.security = security
         self.broadcast = broadcaster
         self.tts_callback = tts_callback
+        self.tts_begin_turn = tts_begin_turn
+        self.tts_enqueue = tts_enqueue
         self.tools = ToolExecutor(
             db=db,
             memory=memory,
@@ -140,13 +144,20 @@ class AiOrchestrator:
         if current_task:
             self._active_runs[conversation_id] = current_task
 
+        speech_epoch: int | None = None
+        if speak_reply and self.tts_begin_turn is not None:
+            speech_epoch = self.tts_begin_turn()
+
         try:
-            final_text, tool_records = await self._run_agent_turn(
+            final_text, tool_records, streamed_speech = await self._run_agent_turn(
                 conversation_id=conversation_id,
                 assistant_msg_id=assistant_msg["id"],
                 project_id=conv.get("project_id"),
                 user_text=text,
                 attachments=attachments or [],
+                speak_reply=speak_reply,
+                speech_epoch=speech_epoch,
+                voice_mode=(source == "voice"),
             )
             saved = self.db.update_message(
                 assistant_msg["id"],
@@ -167,8 +178,10 @@ class AiOrchestrator:
                     "message": self._compact_bubble_summary(final_text),
                 }
             )
-            if speak_reply and self.tts_callback and final_text.strip():
-                await self.tts_callback(self._speech_friendly_text(final_text))
+            if speak_reply and not streamed_speech and self.tts_callback and final_text.strip():
+                spoken = self._speech_friendly_text(final_text)
+                if spoken:
+                    await self.tts_callback(spoken)
             return saved or assistant_msg
         except asyncio.CancelledError:
             cancelled_text = "Request cancelled."
@@ -193,7 +206,10 @@ class AiOrchestrator:
         project_id: str | None,
         user_text: str,
         attachments: list[dict[str, Any]],
-    ) -> tuple[str, list[dict[str, Any]]]:
+        speak_reply: bool = False,
+        speech_epoch: int | None = None,
+        voice_mode: bool = False,
+    ) -> tuple[str, list[dict[str, Any]], bool]:
         settings = self.db.get_settings()
         url, model, api_key = self._resolve_provider_endpoint(settings)
 
@@ -202,26 +218,27 @@ class AiOrchestrator:
         if fast is not None:
             reply, tool_records = fast
             await self._emit_stream_delta(conversation_id, assistant_msg_id, reply)
-            return reply, tool_records
+            return reply, tool_records, False
 
         if not api_key and settings.ai.provider != "Ollama":
             msg = (
                 "No API key is configured for "
-                f"**{settings.ai.provider}** yet. Open **Settings -> AI Provider** to add a key, "
+                f"**{settings.ai.provider}** yet. Open **Settings -> AI & Models** to add a key, "
                 "or ask me local Windows commands like `open Notepad`, `take a screenshot`, `open folder Needora`, or `copy <source> to <destination>`."
             )
             await self._emit_stream_delta(conversation_id, assistant_msg_id, msg)
-            return msg, []
+            return msg, [], False
 
-        messages_payload = self._build_llm_messages(conversation_id, project_id, model, attachments)
+        messages_payload = self._build_llm_messages(conversation_id, project_id, model, attachments, voice_mode=voice_mode)
         tool_records: list[dict[str, Any]] = []
         accumulated_text = ""
+        did_stream_tts = False
 
         for _step in range(6):
             if self.security.emergency_stop_event.is_set():
                 raise asyncio.CancelledError()
 
-            content_chunk, tool_calls = await self._call_llm_streaming(
+            content_chunk, tool_calls, step_streamed_tts = await self._call_llm_streaming(
                 url=url,
                 model=model,
                 api_key=api_key,
@@ -230,12 +247,14 @@ class AiOrchestrator:
                 conversation_id=conversation_id,
                 assistant_msg_id=assistant_msg_id,
                 prefix_text=accumulated_text,
+                speak_epoch=speech_epoch if (speak_reply and self.tts_enqueue is not None) else None,
             )
+            did_stream_tts = did_stream_tts or step_streamed_tts
             if content_chunk:
                 accumulated_text = (accumulated_text + ("\n\n" if accumulated_text else "") + content_chunk).strip()
 
             if not tool_calls:
-                return accumulated_text or "Done.", tool_calls_or_empty(tool_records)
+                return accumulated_text or "Done.", tool_calls_or_empty(tool_records), did_stream_tts
 
             # Append assistant tool call turn
             messages_payload.append(
@@ -301,7 +320,7 @@ class AiOrchestrator:
                     }
                 )
 
-        return accumulated_text or "Completed tool actions.", tool_records
+        return accumulated_text or "Completed tool actions.", tool_records, did_stream_tts
 
     def _build_llm_messages(
         self,
@@ -309,6 +328,8 @@ class AiOrchestrator:
         project_id: str | None,
         model: str,
         latest_attachments: list[dict[str, Any]],
+        *,
+        voice_mode: bool = False,
     ) -> list[dict[str, Any]]:
         memory_ctx = self.memory.build_context_block(project_id=project_id)
         project_info = self.db.get_project(project_id) if project_id else None
@@ -324,6 +345,11 @@ class AiOrchestrator:
             "2. For Antigravity tasks, use prepare_and_send_to_antigravity so the user can review the prompt and submit it.\n"
             "3. Keep answers clear, accurate, concise, and formatted in clean Markdown.\n"
         )
+        if voice_mode:
+            system_prompt += (
+                "4. This turn is in REAL-TIME VOICE CHAT: reply naturally and concisely in 1-3 crisp spoken sentences "
+                "(no markdown tables or long bullet dumps unless explicitly asked).\n"
+            )
         if project_info:
             system_prompt += f"\nActive project context: {project_info['name']} at {project_info['root_path']}\n"
         if memory_ctx:
@@ -377,67 +403,110 @@ class AiOrchestrator:
         conversation_id: str,
         assistant_msg_id: str,
         prefix_text: str,
-    ) -> tuple[str, list[dict[str, Any]]]:
+        speak_epoch: int | None = None,
+    ) -> tuple[str, list[dict[str, Any]], bool]:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        body = {
-            "model": model,
-            "messages": messages,
-            "tools": OPENAI_TOOLS_SCHEMA,
-            "tool_choice": "auto",
-            "temperature": temperature,
-            "stream": True,
-        }
+        if "openrouter.ai" in url:
+            headers["HTTP-Referer"] = "https://kai.desktop"
+            headers["X-Title"] = "KAI Desktop"
 
-        content_parts: list[str] = []
-        tool_acc: dict[int, dict[str, Any]] = {}
+        for include_tools in (True, False):
+            body: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "stream": True,
+            }
+            if include_tools:
+                body["tools"] = OPENAI_TOOLS_SCHEMA
+                body["tool_choice"] = "auto"
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, headers=headers, json=body) as resp:
-                if resp.status_code >= 400:
-                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                    raise RuntimeError(f"Provider HTTP {resp.status_code}: {err_body[:400]}")
-                async for line in resp.aiter_lines():
-                    if self.security.emergency_stop_event.is_set():
-                        raise asyncio.CancelledError()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    choices = chunk.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    if delta.get("content"):
-                        piece = str(delta["content"])
-                        content_parts.append(piece)
-                        await self._emit_stream_delta(
-                            conversation_id,
-                            assistant_msg_id,
-                            prefix_text + ("\n\n" if prefix_text else "") + "".join(content_parts),
-                        )
-                    for tc_delta in delta.get("tool_calls") or []:
-                        idx = int(tc_delta.get("index", 0))
-                        entry = tool_acc.setdefault(
-                            idx,
-                            {"id": tc_delta.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
-                        )
-                        if tc_delta.get("id"):
-                            entry["id"] = tc_delta["id"]
-                        fn = tc_delta.get("function") or {}
-                        if fn.get("name"):
-                            entry["function"]["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            entry["function"]["arguments"] += fn["arguments"]
+            content_parts: list[str] = []
+            tool_acc: dict[int, dict[str, Any]] = {}
+            speech_buf = ""
+            in_think = False
+            did_stream_tts = False
 
-        tool_calls = [tool_acc[k] for k in sorted(tool_acc.keys())]
-        return "".join(content_parts), tool_calls
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                async with client.stream("POST", url, headers=headers, json=body) as resp:
+                    if resp.status_code >= 400:
+                        err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                        if include_tools and resp.status_code in (400, 404, 422) and any(
+                            k in err_body.lower() for k in ("tool", "function", "support")
+                        ):
+                            continue
+                        raise RuntimeError(f"Provider HTTP {resp.status_code}: {err_body[:400]}")
+
+                    async for line in resp.aiter_lines():
+                        if self.security.emergency_stop_event.is_set():
+                            raise asyncio.CancelledError()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        if delta.get("content"):
+                            piece = str(delta["content"])
+                            content_parts.append(piece)
+                            await self._emit_stream_delta(
+                                conversation_id,
+                                assistant_msg_id,
+                                prefix_text + ("\n\n" if prefix_text else "") + "".join(content_parts),
+                            )
+
+                            # Instant sentence-by-sentence TTS queue
+                            if speak_epoch is not None and self.tts_enqueue is not None and not tool_acc:
+                                speech_buf += piece
+                                if "<think>" in speech_buf:
+                                    in_think = True
+                                if in_think:
+                                    if "</think>" in speech_buf:
+                                        speech_buf = speech_buf.split("</think>", 1)[1]
+                                        in_think = False
+                                else:
+                                    while True:
+                                        m = re.search(r"(.{18,}?(?:[.!?](?:\s|$)|\n))", speech_buf)
+                                        if not m:
+                                            break
+                                        sentence = self._speech_friendly_text(m.group(1))
+                                        speech_buf = speech_buf[m.end() :]
+                                        if sentence:
+                                            self.tts_enqueue(sentence, speak_epoch)
+                                            did_stream_tts = True
+
+                        for tc_delta in delta.get("tool_calls") or []:
+                            idx = int(tc_delta.get("index", 0))
+                            entry = tool_acc.setdefault(
+                                idx,
+                                {"id": tc_delta.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if tc_delta.get("id"):
+                                entry["id"] = tc_delta["id"]
+                            fn = tc_delta.get("function") or {}
+                            if fn.get("name"):
+                                entry["function"]["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += fn["arguments"]
+
+            tool_calls = [tool_acc[k] for k in sorted(tool_acc.keys())]
+            if not tool_calls and speak_epoch is not None and self.tts_enqueue is not None and speech_buf.strip() and not in_think:
+                tail = self._speech_friendly_text(speech_buf)
+                if tail:
+                    self.tts_enqueue(tail, speak_epoch)
+                    did_stream_tts = True
+            return "".join(content_parts), tool_calls, did_stream_tts
+
+        return "", [], False
 
     async def _emit_stream_delta(self, conversation_id: str, message_id: str, full_content_so_far: str) -> None:
         await self.broadcast(
@@ -529,10 +598,11 @@ class AiOrchestrator:
 
     @staticmethod
     def _speech_friendly_text(text: str) -> str:
-        clean = re.sub(r"```[\s\S]*?```", " Code snippet omitted. ", text)
+        clean = re.sub(r"<think>[\s\S]*?</think>", " ", text)
+        clean = re.sub(r"```[\s\S]*?```", " Code snippet omitted. ", clean)
         clean = re.sub(r"[`*_#>\[\]()]+", " ", clean)
         clean = re.sub(r"\s+", " ", clean).strip()
-        return clean[:450]
+        return clean[:600]
 
 
 def tool_calls_or_empty(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

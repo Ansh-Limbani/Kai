@@ -99,6 +99,19 @@ export class KaiApiClient {
     return this.request("/api/settings/api-key", { method: "POST", body: JSON.stringify({ provider, api_key }) });
   }
 
+  getProviderModels(provider: string): Promise<{ models: string[]; live: boolean }> {
+    return this.request(`/api/providers/${encodeURIComponent(provider)}/models`);
+  }
+
+  testProvider(payload: {
+    provider: string;
+    model: string;
+    api_key?: string;
+    custom_base_url?: string;
+  }): Promise<{ ok: boolean; latency_ms?: number; reply?: string; error?: string }> {
+    return this.request("/api/providers/test", { method: "POST", body: JSON.stringify(payload) });
+  }
+
   createProject(name: string, root_path: string, description = ""): Promise<ProjectItem> {
     return this.request("/api/projects", { method: "POST", body: JSON.stringify({ name, root_path, description }) });
   }
@@ -193,6 +206,14 @@ export class KaiApiClient {
 
   getVoices(): Promise<{ id: string; label: string; engine: string }[]> {
     return this.request("/api/voice/voices");
+  }
+
+  startLiveVoice(): Promise<VoiceStatus> {
+    return this.request("/api/voice/live/start", { method: "POST" });
+  }
+
+  stopLiveVoice(): Promise<VoiceStatus> {
+    return this.request("/api/voice/live/stop", { method: "POST" });
   }
 
   startBackgroundListening(): Promise<VoiceStatus> {

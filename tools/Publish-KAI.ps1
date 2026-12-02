@@ -38,7 +38,18 @@ New-Item -ItemType Directory -Path $release -Force | Out-Null
 Get-ChildItem -Path $release -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -like 'Kai.*' -or $_.Name -like 'System.*' -or $_.Name -eq 'runtimes'
 } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item -Path $exeSource -Destination (Join-Path $release 'kai-desktop.exe') -Force
+
+$copied = $false
+for ($attempt = 1; $attempt -le 12 -and -not $copied; $attempt++) {
+    try {
+        Copy-Item -Path $exeSource -Destination (Join-Path $release 'kai-desktop.exe') -Force
+        $copied = $true
+    }
+    catch {
+        if ($attempt -eq 12) { throw }
+        Start-Sleep -Milliseconds 400
+    }
+}
 $wv2 = Join-Path $targetRelease 'WebView2Loader.dll'
 if (Test-Path $wv2) {
     Copy-Item -Path $wv2 -Destination (Join-Path $release 'WebView2Loader.dll') -Force

@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 from .config import (
     KaiFullSettings,
+    RETIRED_GROQ_MODELS,
     dpapi_protect,
     dpapi_unprotect,
     get_app_data_dir,
@@ -172,7 +173,11 @@ class Database:
             row = conn.execute("SELECT value_json FROM settings WHERE key = 'kai_settings'").fetchone()
             if row is None:
                 return KaiFullSettings()
-            return KaiFullSettings.model_validate_json(row["value_json"])
+            settings = KaiFullSettings.model_validate_json(row["value_json"])
+            if settings.ai.provider.lower() == "groq" and settings.ai.model in RETIRED_GROQ_MODELS:
+                settings.ai.model = "openai/gpt-oss-20b"
+                self.save_settings(settings)
+            return settings
 
     def save_settings(self, settings: KaiFullSettings) -> KaiFullSettings:
         with self.connect() as conn:

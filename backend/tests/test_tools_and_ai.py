@@ -230,3 +230,85 @@ async def test_fast_path_needora_copy_and_streaming_mock(tmp_path: Path, monkeyp
     assert streamed["content"] == "Hello from KAI!"
     assert any(e.get("type") == "chat_stream_delta" for e in events)
 
+
+@pytest.mark.asyncio
+async def test_streaming_sentence_tts_and_tool_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kai_backend.config import PROVIDER_CATALOG
+
+    assert "nvidia/nemotron-3.5-lightning-30b-a3b" in PROVIDER_CATALOG["NVIDIA"]["models"]
+    assert "nvidia/nemotron-3.5-lightning:free" in PROVIDER_CATALOG["OpenRouter"]["models"]
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    mem = MemoryManager(db)
+    events: list[dict] = []
+
+    async def cap(ev: dict) -> None:
+        events.append(ev)
+
+    spoken_chunks: list[tuple[str, int]] = []
+    tasks = TaskManager(db, cap)
+    sec = SecurityGate(db, cap)
+    orch = AiOrchestrator(
+        db=db,
+        memory=mem,
+        tasks=tasks,
+        security=sec,
+        broadcaster=cap,
+        tts_begin_turn=lambda: 7,
+        tts_enqueue=lambda txt, ep: spoken_chunks.append((txt, ep)),
+    )
+    db.set_api_key("OpenRouter", "sk-or-test")
+    s = db.get_settings()
+    s.ai.provider = "OpenRouter"
+    s.ai.model = "google/gemma-4-31b-it:free"
+    db.save_settings(s)
+
+    seen_tools_flags: list[bool] = []
+
+    class _StreamResp:
+        def __init__(self, has_tools: bool) -> None:
+            self.has_tools = has_tools
+            self.status_code = 400 if has_tools else 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aread(self) -> bytes:
+            return b'{"error":"Tool calling is not supported on this model"}'
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"First sentence is ready! "}}]}'
+            yield 'data: {"choices":[{"delta":{"content":"Second sentence follows."}}]}'
+            yield "data: [DONE]"
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, _method, _url, headers=None, json=None):
+            has_tools = "tools" in (json or {})
+            seen_tools_flags.append(has_tools)
+            return _StreamResp(has_tools)
+
+    monkeypatch.setattr("kai_backend.ai_orchestrator.httpx.AsyncClient", _Client)
+    conv = db.create_conversation("Voice Test")
+    msg = await orch.handle_user_message(
+        conversation_id=conv["id"],
+        text="Explain quickly",
+        source="voice",
+        speak_reply=True,
+    )
+    assert seen_tools_flags == [True, False]
+    assert "First sentence is ready!" in msg["content"]
+    assert len(spoken_chunks) >= 2
+    assert all(ep == 7 for _, ep in spoken_chunks)
+

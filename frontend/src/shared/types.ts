@@ -50,6 +50,7 @@ export interface VoiceSettings {
   stt_engine: "auto" | "groq" | "vosk" | "windows";
   tts_enabled: boolean;
   tts_muted: boolean;
+  speak_text_replies: boolean;
   tts_engine: "auto" | "edge" | "sapi";
   tts_voice: string;
   tts_speed: number;
@@ -168,11 +169,13 @@ export interface ConfirmationRequest {
 
 export interface VoiceStatus {
   background_listening: boolean;
+  live_voice: boolean;
   mic_active: boolean;
   is_awake: boolean;
   is_speaking: boolean;
   ptt_active: boolean;
   tts_muted: boolean;
+  speak_text_replies: boolean;
   tts_voice: string;
   tts_speed: number;
   wake_word_enabled: boolean;

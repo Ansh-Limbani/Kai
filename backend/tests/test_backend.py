@@ -43,12 +43,14 @@ def test_dpapi_roundtrip_and_legacy_migration(tmp_path: Path) -> None:
     db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
     settings = db.get_settings()
     assert settings.ai.provider == "Groq"
-    assert settings.ai.model == "llama-3.3-70b-versatile"
+    # Retired llama-3.3-70b-versatile auto-upgrades to active Groq default model
+    assert settings.ai.model == "openai/gpt-oss-20b"
     assert settings.permissions.allow_browser_open is False
     assert settings.permissions.allow_shell_commands is True
     assert db.get_api_key("Groq") == secret
     # Privacy check: background mic listener defaults to OFF even after migration
     assert settings.voice.background_listening is False
+    assert settings.voice.speak_text_replies is True
 
 
 def test_conversations_projects_memories_crud(tmp_path: Path) -> None:

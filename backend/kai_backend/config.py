@@ -104,6 +104,7 @@ class VoiceSettings(BaseModel):
     stt_engine: str = "auto"  # auto | groq | vosk | windows
     tts_enabled: bool = True
     tts_muted: bool = False
+    speak_text_replies: bool = True
     tts_engine: str = "auto"  # auto | edge | sapi
     tts_voice: str = "en-US-AriaNeural"
     tts_speed: float = Field(default=1.0, ge=0.7, le=1.5)
@@ -115,7 +116,7 @@ class VoiceSettings(BaseModel):
 
 class AiSettings(BaseModel):
     provider: str = "Groq"  # Groq | NVIDIA | OpenRouter | Gemini | OpenAI | Ollama | Custom
-    model: str = "llama-3.3-70b-versatile"
+    model: str = "openai/gpt-oss-20b"
     custom_base_url: str = ""
     temperature: float = Field(default=0.3, ge=0.0, le=1.5)
     auto_memory: bool = True
@@ -128,32 +129,53 @@ class KaiFullSettings(BaseModel):
     permissions: PermissionProfile = Field(default_factory=PermissionProfile)
 
 
+RETIRED_GROQ_MODELS = {
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "qwen/qwen3-32b",
+}
+
+
 PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     "Groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "models": [
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen/qwen3-32b",
+            "openai/gpt-oss-20b",
             "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
+            "allam-2-7b",
         ],
     },
     "NVIDIA": {
         "base_url": "https://integrate.api.nvidia.com/v1",
         "models": [
-            "meta/llama-3.3-70b-instruct",
-            "nvidia/llama-3.1-nemotron-70b-instruct",
-            "qwen/qwen2.5-coder-32b-instruct",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            "mistralai/mistral-large-4-1t-a52b",
+            "moonshotai/kimi-k3.1-pro",
+            "minimaxai/minimax-m3.1-flash",
+            "google/gemma-3-12b-it",
+            "z-ai/glm-5.3-flash",
+            "stepfun-ai/step-5-preview",
         ],
     },
     "OpenRouter": {
         "base_url": "https://openrouter.ai/api/v1",
         "models": [
-            "google/gemini-2.5-flash",
-            "anthropic/claude-sonnet-4",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "google/gemini-2.5-flash-lite",
             "openai/gpt-4o-mini",
+            "anthropic/claude-sonnet-4.6",
+            "deepseek/deepseek-chat-v3.1",
             "meta-llama/llama-3.3-70b-instruct",
+            "qwen/qwen-2.5-72b-instruct",
+            "qwen/qwen-2.5-coder-32b-instruct",
         ],
     },
     "Gemini": {

@@ -582,6 +582,7 @@ pub fn run() {
             // System Tray setup
             let open_item = MenuItem::with_id(&handle, "open_main", "Open KAI Application", true, None::<&str>)?;
             let chat_comp_item = MenuItem::with_id(&handle, "chat_companion", "Chat with Companion", true, None::<&str>)?;
+            let live_voice_item = MenuItem::with_id(&handle, "toggle_live_voice", "Toggle Live Voice Chat", true, None::<&str>)?;
             let toggle_comp_item = MenuItem::with_id(&handle, "toggle_companion", "Show / Hide Companion", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(&handle, "open_settings", "Settings", true, None::<&str>)?;
             let stop_item = MenuItem::with_id(&handle, "emergency_stop", "Emergency Stop", true, None::<&str>)?;
@@ -592,6 +593,7 @@ pub fn run() {
                 &[
                     &open_item,
                     &chat_comp_item,
+                    &live_voice_item,
                     &toggle_comp_item,
                     &settings_item,
                     &stop_item,
@@ -611,6 +613,12 @@ pub fn run() {
                             let _ = c.show();
                             let _ = c.emit("kai-open-companion-chat", true);
                         }
+                    }
+                    "toggle_live_voice" => {
+                        let st = app.state::<AppState>();
+                        let was_on = st.ptt_pressed.fetch_xor(true, Ordering::SeqCst);
+                        let path = if was_on { "/api/voice/live/stop" } else { "/api/voice/live/start" };
+                        post_backend_no_body(st.port, &st.token, path);
                     }
                     "toggle_companion" => {
                         let st = app.state::<AppState>();
@@ -663,9 +671,10 @@ pub fn run() {
                         open_main_window(app.clone(), None);
                     } else if *shortcut == shortcut_ptt && event.state == ShortcutState::Pressed {
                         let was_on = st.ptt_pressed.fetch_xor(true, Ordering::SeqCst);
-                        let path = if was_on { "/api/voice/ptt/stop" } else { "/api/voice/ptt/start" };
+                        let path = if was_on { "/api/voice/live/stop" } else { "/api/voice/live/start" };
                         post_backend_no_body(st.port, &st.token, path);
                     } else if *shortcut == shortcut_stop && event.state == ShortcutState::Pressed {
+                        st.ptt_pressed.store(false, Ordering::SeqCst);
                         post_backend_no_body(st.port, &st.token, "/api/emergency-stop");
                     }
                 },
