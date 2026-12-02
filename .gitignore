@@ -1,0 +1,33 @@
+# Build & publish outputs from .NET WPF MVP and Tauri
+bin/
+obj/
+publish/
+publish-next*/
+release/
+release-staging/
+*.log
+.vs/
+*.user
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Python backend
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Local runtime data & secrets
+*.db
+*.db-wal
+*.db-shm
+.env
+settings.bin
