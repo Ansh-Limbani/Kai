@@ -1,0 +1,515 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import shutil
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from .ai_orchestrator import AiOrchestrator
+from .config import PROVIDER_CATALOG, KaiFullSettings, get_app_data_dir
+from .database import Database
+from .memory import MemoryManager
+from .security import SecurityGate
+from .tasks import TaskManager
+from .voice.engine import VoiceEngine
+
+
+class WsHub:
+    def __init__(self) -> None:
+        self._clients: set[WebSocket] = set()
+        self._lock = asyncio.Lock()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        async with self._lock:
+            self._clients.add(ws)
+
+    async def disconnect(self, ws: WebSocket) -> None:
+        async with self._lock:
+            self._clients.discard(ws)
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        async with self._lock:
+            clients = list(self._clients)
+        dead: list[WebSocket] = []
+        for ws in clients:
+            try:
+                await ws.send_json(event)
+            except Exception:
+                dead.append(ws)
+        if dead:
+            async with self._lock:
+                for ws in dead:
+                    self._clients.discard(ws)
+
+
+class ChatRequest(BaseModel):
+    conversation_id: str | None = None
+    text: str
+    attachments: list[dict[str, Any]] = []
+    source: str = "main"
+    speak_reply: bool = False
+
+
+class ConversationCreate(BaseModel):
+    title: str = "New Chat"
+    project_id: str | None = None
+
+
+class ConversationPatch(BaseModel):
+    title: str | None = None
+    project_id: str | None = None
+    clear_project: bool = False
+    pinned: bool | None = None
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    root_path: str
+    description: str = ""
+
+
+class MemoryCreate(BaseModel):
+    key: str
+    content: str
+    scope: str = "global"
+    project_id: str | None = None
+
+
+class ApiKeyUpdate(BaseModel):
+    provider: str
+    api_key: str
+
+
+class ConfirmationResolve(BaseModel):
+    approved: bool
+    edited_payload: dict[str, Any] = {}
+    reason: str = ""
+
+
+class CompanionStatusPayload(BaseModel):
+    state: str
+    message: str = ""
+
+
+def _sync_windows_startup(enabled: bool) -> None:
+    if sys.platform != "win32":
+        return
+    exe_path = os.environ.get("KAI_EXECUTABLE_PATH")
+    if not exe_path or not Path(exe_path).exists():
+        return
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS) as key:
+            if enabled:
+                winreg.SetValueEx(key, "KAI", 0, winreg.REG_SZ, f'"{exe_path}" --background')
+            else:
+                try:
+                    winreg.DeleteValue(key, "KAI")
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+
+
+def create_app(data_dir: Path | None = None, api_token: str | None = None) -> FastAPI:
+    expected_token = api_token if api_token is not None else os.environ.get("KAI_API_TOKEN", "")
+    hub = WsHub()
+    db = Database(data_dir=data_dir)
+    memory = MemoryManager(db)
+    memory.discover_common_projects()
+
+    latest_companion: dict[str, Any] = {
+        "state": "idle",
+        "message": "Hi, I'm KAI! I'm here to help you.",
+    }
+
+    async def broadcast_with_companion_cache(event: dict[str, Any]) -> None:
+        if event.get("type") == "companion_status":
+            latest_companion["state"] = event.get("state", "idle")
+            if event.get("message") is not None:
+                latest_companion["message"] = event["message"]
+        await hub.broadcast(event)
+
+    tasks = TaskManager(db, broadcast_with_companion_cache)
+    security = SecurityGate(db, broadcast_with_companion_cache)
+
+    orchestrator_holder: dict[str, AiOrchestrator] = {}
+    voice_holder: dict[str, VoiceEngine] = {}
+
+    async def handle_voice_command(text: str) -> None:
+        orch = orchestrator_holder["orch"]
+        convs = db.list_conversations()
+        cid = convs[0]["id"] if convs else db.create_conversation("Voice Session")["id"]
+        await orch.handle_user_message(
+            conversation_id=cid,
+            text=text,
+            source="voice",
+            speak_reply=True,
+        )
+
+    voice = VoiceEngine(db=db, broadcaster=broadcast_with_companion_cache, on_command=handle_voice_command)
+    voice_holder["voice"] = voice
+
+    orch = AiOrchestrator(
+        db=db,
+        memory=memory,
+        tasks=tasks,
+        security=security,
+        broadcaster=broadcast_with_companion_cache,
+        tts_callback=voice.speak,
+    )
+    orchestrator_holder["orch"] = orch
+
+    def require_auth(authorization: str | None = Header(default=None), token: str | None = Query(default=None)) -> None:
+        if not expected_token:
+            return
+        bearer = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+        if bearer == expected_token or token == expected_token:
+            return
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        loop = asyncio.get_running_loop()
+        voice.bind_loop(loop)
+        # Only start microphone automatically on boot if user explicitly opted in previously
+        if db.get_settings().voice.background_listening:
+            await voice.start_background_listening()
+        yield
+        await voice.stop_background_listening()
+        voice.stop_speaking()
+
+    app = FastAPI(title="KAI Backend", version="1.0.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.state.db = db
+    app.state.memory = memory
+    app.state.tasks = tasks
+    app.state.security = security
+    app.state.orchestrator = orch
+    app.state.voice = voice
+    app.state.hub = hub
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {"ok": True, "version": "1.0.0"}
+
+    @app.get("/api/state", dependencies=[Depends(require_auth)])
+    def get_bootstrap_state() -> dict[str, Any]:
+        convs = db.list_conversations()
+        if not convs:
+            convs = [db.create_conversation("Welcome to KAI")]
+        return {
+            "settings": db.get_settings().model_dump(),
+            "provider_catalog": PROVIDER_CATALOG,
+            "configured_providers": db.list_configured_providers(),
+            "projects": db.list_projects(),
+            "conversations": convs,
+            "tasks": db.list_tasks(limit=30),
+            "pending_confirmations": security.list_pending(),
+            "voice": voice.get_status(),
+            "companion": latest_companion,
+        }
+
+    # --- Settings ---
+    @app.get("/api/settings", dependencies=[Depends(require_auth)])
+    def get_settings() -> dict[str, Any]:
+        return {
+            "settings": db.get_settings().model_dump(),
+            "configured_providers": db.list_configured_providers(),
+            "provider_catalog": PROVIDER_CATALOG,
+        }
+
+    @app.put("/api/settings", dependencies=[Depends(require_auth)])
+    async def update_settings(payload: KaiFullSettings) -> dict[str, Any]:
+        saved = db.save_settings(payload)
+        _sync_windows_startup(saved.companion.startup_with_windows)
+        await voice.apply_settings()
+        await broadcast_with_companion_cache(
+            {
+                "type": "settings_updated",
+                "settings": saved.model_dump(),
+                "configured_providers": db.list_configured_providers(),
+            }
+        )
+        return {"settings": saved.model_dump(), "configured_providers": db.list_configured_providers()}
+
+    @app.post("/api/settings/api-key", dependencies=[Depends(require_auth)])
+    async def set_api_key(payload: ApiKeyUpdate) -> dict[str, Any]:
+        db.set_api_key(payload.provider, payload.api_key)
+        configured = db.list_configured_providers()
+        await broadcast_with_companion_cache({"type": "providers_updated", "configured_providers": configured})
+        return {"ok": True, "configured_providers": configured}
+
+    # --- Projects ---
+    @app.get("/api/projects", dependencies=[Depends(require_auth)])
+    def list_projects() -> list[dict[str, Any]]:
+        return db.list_projects()
+
+    @app.post("/api/projects", dependencies=[Depends(require_auth)])
+    async def create_project(payload: ProjectCreate) -> dict[str, Any]:
+        proj = db.create_project(payload.name, payload.root_path, payload.description)
+        await broadcast_with_companion_cache({"type": "projects_updated", "projects": db.list_projects()})
+        return proj
+
+    @app.delete("/api/projects/{project_id}", dependencies=[Depends(require_auth)])
+    async def delete_project(project_id: str) -> dict[str, Any]:
+        ok = db.delete_project(project_id)
+        await broadcast_with_companion_cache({"type": "projects_updated", "projects": db.list_projects()})
+        return {"ok": ok}
+
+    # --- Conversations & Chat ---
+    @app.get("/api/conversations", dependencies=[Depends(require_auth)])
+    def list_conversations(q: str = "", project_id: str | None = None) -> list[dict[str, Any]]:
+        return db.list_conversations(query=q, project_id=project_id)
+
+    @app.post("/api/conversations", dependencies=[Depends(require_auth)])
+    async def create_conversation(payload: ConversationCreate) -> dict[str, Any]:
+        conv = db.create_conversation(payload.title, payload.project_id)
+        await broadcast_with_companion_cache({"type": "conversation_created", "conversation": conv})
+        return conv
+
+    @app.patch("/api/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
+    async def patch_conversation(conversation_id: str, payload: ConversationPatch) -> dict[str, Any]:
+        conv = db.update_conversation(
+            conversation_id,
+            title=payload.title,
+            project_id=payload.project_id,
+            clear_project=payload.clear_project,
+            pinned=payload.pinned,
+        )
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        await broadcast_with_companion_cache({"type": "conversation_updated", "conversation": conv})
+        return conv
+
+    @app.delete("/api/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
+    async def remove_conversation(conversation_id: str) -> dict[str, Any]:
+        ok = db.delete_conversation(conversation_id)
+        await broadcast_with_companion_cache({"type": "conversation_deleted", "conversation_id": conversation_id})
+        return {"ok": ok}
+
+    @app.get("/api/conversations/{conversation_id}/messages", dependencies=[Depends(require_auth)])
+    def list_messages(conversation_id: str) -> list[dict[str, Any]]:
+        return db.list_messages(conversation_id)
+
+    @app.post("/api/chat", dependencies=[Depends(require_auth)])
+    async def post_chat(payload: ChatRequest) -> dict[str, Any]:
+        cid = payload.conversation_id
+        if not cid:
+            convs = db.list_conversations()
+            cid = convs[0]["id"] if convs else db.create_conversation("New Chat")["id"]
+
+        async def _run() -> None:
+            await orch.handle_user_message(
+                conversation_id=cid,
+                text=payload.text,
+                attachments=payload.attachments,
+                source=payload.source,
+                speak_reply=payload.speak_reply,
+            )
+
+        asyncio.create_task(_run())
+        return {"ok": True, "conversation_id": cid}
+
+    @app.post("/api/chat/{conversation_id}/cancel", dependencies=[Depends(require_auth)])
+    async def cancel_chat(conversation_id: str) -> dict[str, Any]:
+        cancelled = await orch.cancel_conversation_run(conversation_id)
+        voice.stop_speaking()
+        return {"ok": cancelled}
+
+    # --- Attachments & Safe Local File Preview ---
+    @app.post("/api/attachments/upload", dependencies=[Depends(require_auth)])
+    async def upload_attachment(file: UploadFile = File(...)) -> dict[str, Any]:
+        att_dir = db.data_dir / "attachments"
+        att_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(file.filename or "attachment").name
+        dest = att_dir / f"{uuid.uuid4().hex[:8]}-{safe_name}"
+        with dest.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        ctype = file.content_type or ""
+        is_image = ctype.startswith("image/") or dest.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+        return {
+            "id": uuid.uuid4().hex[:10],
+            "name": safe_name,
+            "path": str(dest),
+            "mime": ctype or "application/octet-stream",
+            "kind": "image" if is_image else "file",
+            "size": dest.stat().st_size,
+        }
+
+    @app.get("/api/files", dependencies=[Depends(require_auth)])
+    def serve_kai_file(path: str) -> FileResponse:
+        target = Path(path).resolve()
+        allowed_root = db.data_dir.resolve()
+        try:
+            target.relative_to(allowed_root)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Access restricted to KAI data directory")
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        return FileResponse(target)
+
+    # --- Memories ---
+    @app.get("/api/memories", dependencies=[Depends(require_auth)])
+    def list_memories(project_id: str | None = None, q: str = "") -> list[dict[str, Any]]:
+        return memory.search(query=q, project_id=project_id)
+
+    @app.post("/api/memories", dependencies=[Depends(require_auth)])
+    async def create_memory(payload: MemoryCreate) -> dict[str, Any]:
+        mem = memory.remember(payload.key, payload.content, scope=payload.scope, project_id=payload.project_id, source="user")
+        await broadcast_with_companion_cache({"type": "memories_updated"})
+        return mem
+
+    @app.delete("/api/memories/{memory_id}", dependencies=[Depends(require_auth)])
+    async def remove_memory(memory_id: str) -> dict[str, Any]:
+        ok = memory.forget(memory_id)
+        await broadcast_with_companion_cache({"type": "memories_updated"})
+        return {"ok": ok}
+
+    # --- Tasks, Confirmations & Emergency Stop ---
+    @app.get("/api/tasks", dependencies=[Depends(require_auth)])
+    def list_tasks(conversation_id: str | None = None) -> list[dict[str, Any]]:
+        return db.list_tasks(conversation_id=conversation_id)
+
+    @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_auth)])
+    async def cancel_task(task_id: str) -> dict[str, Any]:
+        ok = await tasks.cancel_task(task_id)
+        return {"ok": ok}
+
+    @app.post("/api/confirmations/{confirmation_id}/resolve", dependencies=[Depends(require_auth)])
+    def resolve_confirmation(confirmation_id: str, payload: ConfirmationResolve) -> dict[str, Any]:
+        ok = security.resolve_confirmation(confirmation_id, payload.approved, payload.edited_payload, payload.reason)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Confirmation request not found or already resolved")
+        return {"ok": True}
+
+    @app.post("/api/emergency-stop", dependencies=[Depends(require_auth)])
+    async def emergency_stop() -> dict[str, Any]:
+        security.trigger_emergency_stop()
+        await orch.cancel_all_runs()
+        voice.stop_speaking()
+        await voice.stop_background_listening()
+        await broadcast_with_companion_cache(
+            {
+                "type": "companion_status",
+                "state": "idle",
+                "message": "Emergency stop activated. All tasks and audio stopped.",
+            }
+        )
+        return {"ok": True}
+
+    # --- Voice Endpoints ---
+    @app.get("/api/voice/status", dependencies=[Depends(require_auth)])
+    def voice_status() -> dict[str, Any]:
+        return voice.get_status()
+
+    @app.get("/api/voice/devices", dependencies=[Depends(require_auth)])
+    def voice_devices() -> list[dict[str, Any]]:
+        return voice.list_input_devices()
+
+    @app.get("/api/voice/voices", dependencies=[Depends(require_auth)])
+    def voice_list() -> list[dict[str, str]]:
+        return voice.list_voices()
+
+    @app.post("/api/voice/background/start", dependencies=[Depends(require_auth)])
+    async def voice_bg_start() -> dict[str, Any]:
+        return await voice.start_background_listening()
+
+    @app.post("/api/voice/background/stop", dependencies=[Depends(require_auth)])
+    async def voice_bg_stop() -> dict[str, Any]:
+        s = db.get_settings()
+        s.voice.background_listening = False
+        db.save_settings(s)
+        res = await voice.stop_background_listening()
+        await broadcast_with_companion_cache({"type": "settings_updated", "settings": s.model_dump(), "configured_providers": db.list_configured_providers()})
+        return res
+
+    @app.post("/api/voice/ptt/start", dependencies=[Depends(require_auth)])
+    async def voice_ptt_start() -> dict[str, Any]:
+        return await voice.start_push_to_talk()
+
+    @app.post("/api/voice/ptt/stop", dependencies=[Depends(require_auth)])
+    async def voice_ptt_stop() -> dict[str, Any]:
+        return await voice.stop_push_to_talk()
+
+    @app.post("/api/voice/speak/stop", dependencies=[Depends(require_auth)])
+    async def voice_speak_stop() -> dict[str, Any]:
+        voice.stop_speaking()
+        await broadcast_with_companion_cache({"type": "voice_status", "status": voice.get_status()})
+        return {"ok": True}
+
+    @app.post("/api/voice/mute", dependencies=[Depends(require_auth)])
+    async def voice_toggle_mute(muted: bool | None = None) -> dict[str, Any]:
+        s = db.get_settings()
+        s.voice.tts_muted = (not s.voice.tts_muted) if muted is None else bool(muted)
+        if s.voice.tts_muted:
+            voice.stop_speaking()
+        db.save_settings(s)
+        await broadcast_with_companion_cache({"type": "settings_updated", "settings": s.model_dump(), "configured_providers": db.list_configured_providers()})
+        await broadcast_with_companion_cache({"type": "voice_status", "status": voice.get_status()})
+        return voice.get_status()
+
+    @app.post("/api/companion/state", dependencies=[Depends(require_auth)])
+    async def set_companion_state(payload: CompanionStatusPayload) -> dict[str, Any]:
+        await broadcast_with_companion_cache(
+            {
+                "type": "companion_status",
+                "state": payload.state,
+                "message": payload.message,
+            }
+        )
+        return latest_companion
+
+    # --- WebSocket Events ---
+    @app.websocket("/ws/events")
+    async def ws_events(websocket: WebSocket, token: str | None = Query(default=None)) -> None:
+        if expected_token and token != expected_token:
+            await websocket.close(code=1008)
+            return
+        await hub.connect(websocket)
+        try:
+            await websocket.send_json({"type": "connected", "companion": latest_companion, "voice": voice.get_status()})
+            while True:
+                # Keepalive / optional ping
+                msg = await websocket.receive_text()
+                if msg == "ping":
+                    await websocket.send_text("pong")
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await hub.disconnect(websocket)
+
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="KAI Python Backend")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("KAI_PORT", "18420")))
+    args = parser.parse_args()
+    app = create_app()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

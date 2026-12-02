@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+def get_app_data_dir() -> Path:
+    override = os.environ.get("KAI_DATA_DIR")
+    if override:
+        path = Path(override)
+    elif sys.platform == "win32":
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        path = Path(appdata) / "KAI"
+    else:
+        path = Path.home() / ".config" / "KAI"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", ctypes.wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_byte)),
+    ]
+
+
+def dpapi_protect(data: bytes) -> bytes:
+    """Encrypt bytes with Windows DPAPI (CurrentUser scope), falling back if non-Windows."""
+    if sys.platform != "win32" or not data:
+        return data
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    in_buf = (ctypes.c_byte * len(data)).from_buffer_copy(data)
+    in_blob = _DATA_BLOB(len(data), in_buf)
+    out_blob = _DATA_BLOB()
+    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "KAI", None, None, None, 0, ctypes.byref(out_blob)):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def dpapi_unprotect(data: bytes) -> bytes:
+    """Decrypt bytes encrypted by Windows DPAPI (CurrentUser scope, including .NET ProtectedData)."""
+    if sys.platform != "win32" or not data:
+        return data
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    in_buf = (ctypes.c_byte * len(data)).from_buffer_copy(data)
+    in_blob = _DATA_BLOB(len(data), in_buf)
+    out_blob = _DATA_BLOB()
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+class PermissionProfile(BaseModel):
+    allow_application_launch: bool = True
+    allow_file_operations: bool = True
+    allow_browser_open: bool = True
+    allow_screen_reading: bool = True
+    allow_ui_automation: bool = True
+    allow_antigravity_integration: bool = True
+    allow_shell_commands: bool = False
+    allow_elevated_operations: bool = False
+    confirm_destructive_actions: bool = True
+    confirm_external_actions: bool = True
+
+
+class CompanionSettings(BaseModel):
+    enabled: bool = True
+    size: int = Field(default=88, ge=56, le=160)
+    always_on_top: bool = True
+    show_status_bubble: bool = True
+    animation_intensity: str = "normal"  # off | subtle | normal | lively
+    idle_animation: bool = True
+    position_x: int | None = None
+    position_y: int | None = None
+    monitor_name: str | None = None
+    multi_monitor_mode: str = "remember_monitor"  # remember_monitor | primary_only | follow_active
+    startup_with_windows: bool = False
+    startup_minimized: bool = True
+    notifications_enabled: bool = True
+    notification_sound: bool = True
+
+
+class VoiceSettings(BaseModel):
+    # Privacy guarantee: microphone listening NEVER silently activates without user enabling it.
+    background_listening: bool = False
+    wake_word_enabled: bool = True
+    wake_word_phrase: str = "hey kai"
+    wake_word_sensitivity: float = Field(default=0.65, ge=0.1, le=1.0)
+    stt_engine: str = "auto"  # auto | groq | vosk | windows
+    tts_enabled: bool = True
+    tts_muted: bool = False
+    tts_engine: str = "auto"  # auto | edge | sapi
+    tts_voice: str = "en-US-AriaNeural"
+    tts_speed: float = Field(default=1.0, ge=0.7, le=1.5)
+    push_to_talk_shortcut: str = "Ctrl+Shift+Space"
+    open_kai_shortcut: str = "Ctrl+Shift+K"
+    emergency_stop_shortcut: str = "Ctrl+Shift+X"
+    input_device: int | None = None
+
+
+class AiSettings(BaseModel):
+    provider: str = "Groq"  # Groq | NVIDIA | OpenRouter | Gemini | OpenAI | Ollama | Custom
+    model: str = "llama-3.3-70b-versatile"
+    custom_base_url: str = ""
+    temperature: float = Field(default=0.3, ge=0.0, le=1.5)
+    auto_memory: bool = True
+
+
+class KaiFullSettings(BaseModel):
+    companion: CompanionSettings = Field(default_factory=CompanionSettings)
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    ai: AiSettings = Field(default_factory=AiSettings)
+    permissions: PermissionProfile = Field(default_factory=PermissionProfile)
+
+
+PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
+    "Groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+        ],
+    },
+    "NVIDIA": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "models": [
+            "meta/llama-3.3-70b-instruct",
+            "nvidia/llama-3.1-nemotron-70b-instruct",
+            "qwen/qwen2.5-coder-32b-instruct",
+        ],
+    },
+    "OpenRouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": [
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4o-mini",
+            "meta-llama/llama-3.3-70b-instruct",
+        ],
+    },
+    "Gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "models": [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+        ],
+    },
+    "OpenAI": {
+        "base_url": "https://api.openai.com/v1",
+        "models": [
+            "gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4.1-mini",
+        ],
+    },
+    "Ollama": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "models": [
+            "llama3.2",
+            "qwen2.5-coder:7b",
+        ],
+    },
+}
+
+
+def load_legacy_wpf_settings(data_dir: Path | None = None) -> dict[str, Any] | None:
+    """Import existing .NET DPAPI settings.bin if present so user API keys & permissions carry over."""
+    base = data_dir or get_app_data_dir()
+    legacy_path = base / "settings.bin"
+    if not legacy_path.exists():
+        return None
+    try:
+        raw = dpapi_unprotect(legacy_path.read_bytes())
+        parsed = json.loads(raw.decode("utf-8"))
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        return None
+    return None

@@ -1,40 +1,61 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $projectRoot 'src\Kai.Desktop\Kai.Desktop.csproj'
-$staging = Join-Path $projectRoot 'release-staging'
+$frontendDir = Join-Path $projectRoot 'frontend'
+$tauriManifest = Join-Path $projectRoot 'src-tauri\Cargo.toml'
+$targetRelease = Join-Path $projectRoot 'src-tauri\target\release'
 $release = Join-Path $projectRoot 'release'
 
-dotnet publish $project --configuration Release --runtime win-x64 --self-contained false --output $staging
-if ($LASTEXITCODE -ne 0) { throw 'KAI publish failed; the current release was not changed.' }
+Write-Output 'Building KAI React frontend...'
+Push-Location $frontendDir
+try {
+    npm run build
+    if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+}
+finally {
+    Pop-Location
+}
 
-Get-Process Kai.Desktop -ErrorAction SilentlyContinue | Stop-Process -Force
+Write-Output 'Building KAI Tauri desktop shell (release)...'
+if ($env:SSL_CERT_FILE -and -not $env:CARGO_HTTP_CAINFO) {
+    $env:CARGO_HTTP_CAINFO = $env:SSL_CERT_FILE
+    $env:CARGO_HTTP_CHECK_REVOKE = 'false'
+}
+cargo build --release --manifest-path $tauriManifest
+if ($LASTEXITCODE -ne 0) { throw 'Tauri release build failed.' }
+
+$exeSource = Join-Path $targetRelease 'kai-desktop.exe'
+if (-not (Test-Path $exeSource)) { throw "Expected executable missing: $exeSource" }
+
+Write-Output 'Stopping running KAI instances...'
+Get-Process -Name 'Kai.Desktop','kai-desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
 $waitUntil = (Get-Date).AddSeconds(10)
-while ((Get-Process Kai.Desktop -ErrorAction SilentlyContinue) -and (Get-Date) -lt $waitUntil) {
+while ((Get-Process -Name 'Kai.Desktop','kai-desktop' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $waitUntil) {
     Start-Sleep -Milliseconds 200
 }
+
 New-Item -ItemType Directory -Path $release -Force | Out-Null
-$copied = $false
-for ($attempt = 1; $attempt -le 10 -and -not $copied; $attempt++) {
-    try {
-        Copy-Item -Path (Join-Path $staging '*') -Destination $release -Recurse -Force
-        $copied = $true
-    }
-    catch {
-        if ($attempt -eq 10) { throw }
-        Start-Sleep -Milliseconds 300
-    }
+Copy-Item -Path $exeSource -Destination (Join-Path $release 'kai-desktop.exe') -Force
+$wv2 = Join-Path $targetRelease 'WebView2Loader.dll'
+if (Test-Path $wv2) {
+    Copy-Item -Path $wv2 -Destination (Join-Path $release 'WebView2Loader.dll') -Force
 }
 
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-New-ItemProperty -Path $runKey -Name 'KAI' -Value ('"{0}" --background' -f (Join-Path $release 'Kai.Desktop.exe')) -PropertyType String -Force | Out-Null
+$existingRun = Get-ItemProperty -Path $runKey -Name 'KAI' -ErrorAction SilentlyContinue
+if ($existingRun) {
+    New-ItemProperty -Path $runKey -Name 'KAI' -Value ('"{0}" --background' -f (Join-Path $release 'kai-desktop.exe')) -PropertyType String -Force | Out-Null
+}
+
 $startMenuPrograms = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'
 New-Item -ItemType Directory -Path $startMenuPrograms -Force | Out-Null
 $shortcutPath = Join-Path $startMenuPrograms 'KAI.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = Join-Path $release 'Kai.Desktop.exe'
+$shortcut.TargetPath = Join-Path $release 'kai-desktop.exe'
 $shortcut.WorkingDirectory = $release
-$shortcut.Description = 'KAI Windows desktop assistant'
+$shortcut.IconLocation = Join-Path $projectRoot 'src-tauri\icons\icon.ico'
+$shortcut.Description = 'KAI Windows Desktop Companion & AI Assistant'
 $shortcut.Save()
-Start-Process -FilePath (Join-Path $release 'Kai.Desktop.exe') -ArgumentList '--background' -WindowStyle Hidden
-Write-Output "KAI published and restarted from $release"
+
+Start-Process -FilePath (Join-Path $release 'kai-desktop.exe') -ArgumentList '--background'
+Write-Output "KAI published and launched from $release\kai-desktop.exe"

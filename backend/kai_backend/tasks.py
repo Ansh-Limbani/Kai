@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any, Awaitable, Callable
+
+from .database import Database, utc_now
+
+
+class TaskCancelledError(Exception):
+    pass
+
+
+class TaskManager:
+    """Shared task activity state machine backing both chat Tool Activity Cards and the Mascot Status Bubble."""
+
+    def __init__(self, db: Database, broadcaster: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+        self.db = db
+        self.broadcast = broadcaster
+        self._active: dict[str, dict[str, Any]] = {}
+        self._cancelled_ids: set[str] = set()
+        self._lock = asyncio.Lock()
+
+    def is_cancelled(self, task_id: str) -> bool:
+        return task_id in self._cancelled_ids
+
+    def check_cancelled(self, task_id: str) -> None:
+        if task_id in self._cancelled_ids:
+            raise TaskCancelledError("Task was cancelled by user.")
+
+    async def create_task(
+        self,
+        title: str,
+        step_labels: list[str],
+        *,
+        conversation_id: str | None = None,
+        bubble_message: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        tid = uuid.uuid4().hex[:12]
+        steps = [
+            {
+                "id": f"{tid}-{i}",
+                "step_index": i,
+                "label": label,
+                "status": "in_progress" if i == 0 else "pending",
+                "detail": "",
+            }
+            for i, label in enumerate(step_labels)
+        ]
+        task: dict[str, Any] = {
+            "id": tid,
+            "conversation_id": conversation_id,
+            "title": title,
+            "status": "in_progress",
+            "progress": 0,
+            "current_step": step_labels[0] if step_labels else title,
+            "summary": "",
+            "error": "",
+            "steps": steps,
+            "created_at": now,
+            "updated_at": now,
+        }
+        async with self._lock:
+            self._active[tid] = task
+        self.db.save_task(task)
+        await self._emit_task(task, bubble_message or (step_labels[0] if step_labels else title), mascot_state="working")
+        return task
+
+    async def update_step(
+        self,
+        task_id: str,
+        step_index: int,
+        status: str,
+        *,
+        detail: str = "",
+        progress: int | None = None,
+        bubble_message: str | None = None,
+        mascot_state: str = "working",
+    ) -> dict[str, Any] | None:
+        self.check_cancelled(task_id)
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task:
+                return None
+            steps = task["steps"]
+            if 0 <= step_index < len(steps):
+                steps[step_index]["status"] = status
+                if detail:
+                    steps[step_index]["detail"] = detail
+                if status == "done" and step_index + 1 < len(steps) and steps[step_index + 1]["status"] == "pending":
+                    steps[step_index + 1]["status"] = "in_progress"
+                    task["current_step"] = steps[step_index + 1]["label"]
+                elif status == "in_progress":
+                    task["current_step"] = steps[step_index]["label"]
+            if progress is not None:
+                task["progress"] = max(0, min(100, int(progress)))
+            elif steps:
+                done_count = sum(1 for s in steps if s["status"] == "done")
+                task["progress"] = int((done_count / len(steps)) * 100)
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in steps]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, bubble_message or snapshot["current_step"], mascot_state=mascot_state)
+        return snapshot
+
+    async def complete_task(self, task_id: str, summary: str, *, bubble_message: str | None = None) -> dict[str, Any] | None:
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task:
+                return None
+            for s in task["steps"]:
+                if s["status"] in ("pending", "in_progress"):
+                    s["status"] = "done"
+            task["status"] = "completed"
+            task["progress"] = 100
+            task["current_step"] = "Completed"
+            task["summary"] = summary
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+            self._active.pop(task_id, None)
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, bubble_message or summary or "Task completed successfully.", mascot_state="success")
+        return snapshot
+
+    async def fail_task(self, task_id: str, error: str, *, cancelled: bool = False) -> dict[str, Any] | None:
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task:
+                return None
+            for s in task["steps"]:
+                if s["status"] == "in_progress":
+                    s["status"] = "cancelled" if cancelled else "failed"
+            task["status"] = "cancelled" if cancelled else "failed"
+            task["error"] = error
+            task["summary"] = error
+            task["current_step"] = "Cancelled" if cancelled else "Failed"
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+            self._active.pop(task_id, None)
+        self.db.save_task(snapshot)
+        await self._emit_task(
+            snapshot,
+            error or ("Task cancelled." if cancelled else "Task could not be completed."),
+            mascot_state="idle" if cancelled else "error",
+        )
+        return snapshot
+
+    async def cancel_task(self, task_id: str) -> bool:
+        self._cancelled_ids.add(task_id)
+        if task_id in self._active:
+            await self.fail_task(task_id, "Cancelled by user.", cancelled=True)
+            return True
+        return False
+
+    async def cancel_all(self) -> int:
+        ids = list(self._active.keys())
+        for tid in ids:
+            await self.cancel_task(tid)
+        return len(ids)
+
+    def get_active_tasks(self) -> list[dict[str, Any]]:
+        return list(self._active.values())
+
+    async def _emit_task(self, task: dict[str, Any], bubble_text: str, *, mascot_state: str) -> None:
+        await self.broadcast({"type": "task_updated", "task": task})
+        await self.broadcast(
+            {
+                "type": "companion_status",
+                "state": mascot_state,
+                "message": bubble_text,
+                "task_id": task["id"],
+                "task_status": task["status"],
+                "progress": task["progress"],
+            }
+        )

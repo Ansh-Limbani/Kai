@@ -1,0 +1,86 @@
+import React from "react";
+import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
+import type { TaskItem } from "../shared/types";
+
+export const TaskActivityCard: React.FC<{
+  task: TaskItem;
+  onCancel?: (taskId: string) => void;
+}> = ({ task, onCancel }) => {
+  const statusBadge =
+    task.status === "completed"
+      ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/30"
+      : task.status === "failed"
+        ? "bg-rose-500/15 text-rose-300 border-rose-400/30"
+        : task.status === "cancelled"
+          ? "bg-slate-500/20 text-slate-300 border-slate-400/25"
+          : "bg-amber-500/15 text-amber-300 border-amber-400/30";
+
+  return (
+    <div className="rounded-xl border border-white/10 bg-[#171921] p-3.5 text-xs space-y-2.5 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">TASK</span>
+          <span className="font-semibold text-slate-100 truncate">{task.title}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-medium capitalize ${statusBadge}`}>
+            {task.status.replace("_", " ")}
+          </span>
+          {task.status === "in_progress" && onCancel && (
+            <button
+              onClick={() => onCancel(task.id)}
+              className="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/25 text-[10px]"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Progress bar */}
+      <div className="space-y-1">
+        <div className="flex justify-between text-[11px] text-slate-400">
+          <span className="truncate">{task.current_step}</span>
+          <span>{task.progress}%</span>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              task.status === "failed" ? "bg-rose-400" : task.status === "completed" ? "bg-emerald-400" : "bg-amber-400"
+            }`}
+            style={{ width: `${task.progress}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Steps */}
+      <div className="space-y-1.5 pt-1">
+        {task.steps.map((s) => (
+          <div key={s.id} className="flex items-start gap-2 text-[11.5px]">
+            {s.status === "done" ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+            ) : s.status === "in_progress" ? (
+              <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0 mt-0.5" />
+            ) : s.status === "failed" ? (
+              <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+            ) : (
+              <Circle className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0 flex-1">
+              <span className={s.status === "done" ? "text-slate-300" : s.status === "in_progress" ? "text-amber-100 font-medium" : "text-slate-400"}>
+                {s.label}
+              </span>
+              {s.detail && <span className="ml-2 text-slate-500">— {s.detail}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {(task.summary || task.error) && (
+        <div className={`pt-2 border-t border-white/8 text-[11px] ${task.error ? "text-rose-300" : "text-emerald-300"}`}>
+          {task.error || task.summary}
+        </div>
+      )}
+    </div>
+  );
+};

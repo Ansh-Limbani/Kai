@@ -1,0 +1,228 @@
+import { getBackendConnection, type BackendConnectionInfo } from "./tauriBridge";
+import type {
+  AttachmentItem,
+  BootstrapState,
+  ChatMessage,
+  ConversationItem,
+  KaiFullSettings,
+  MemoryItem,
+  ProjectItem,
+  TaskItem,
+  VoiceStatus,
+} from "./types";
+
+export class KaiApiClient {
+  private conn: BackendConnectionInfo | null = null;
+  private ws: WebSocket | null = null;
+  private listeners = new Set<(event: Record<string, unknown>) => void>();
+  private reconnectTimer: number | null = null;
+
+  async ensureConnection(): Promise<BackendConnectionInfo> {
+    if (!this.conn) {
+      this.conn = await getBackendConnection();
+    }
+    return this.conn;
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const conn = await this.ensureConnection();
+    const headers = new Headers(init?.headers || {});
+    if (conn.token) {
+      headers.set("Authorization", `Bearer ${conn.token}`);
+    }
+    if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const resp = await fetch(`${conn.base_url}${path}`, { ...init, headers });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(txt || `HTTP ${resp.status}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
+  async fileUrl(localPath: string): Promise<string> {
+    const conn = await this.ensureConnection();
+    const q = new URLSearchParams({ path: localPath });
+    if (conn.token) q.set("token", conn.token);
+    return `${conn.base_url}/api/files?${q.toString()}`;
+  }
+
+  subscribe(handler: (event: Record<string, unknown>) => void): () => void {
+    this.listeners.add(handler);
+    void this.connectWs();
+    return () => {
+      this.listeners.delete(handler);
+    };
+  }
+
+  private async connectWs(): Promise<void> {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const conn = await this.ensureConnection();
+    const url = conn.token ? `${conn.ws_url}?token=${encodeURIComponent(conn.token)}` : conn.ws_url;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        for (const listener of this.listeners) {
+          listener(data);
+        }
+      } catch {
+        // ignore ping/pong text
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+      if (this.listeners.size > 0 && this.reconnectTimer === null) {
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          void this.connectWs();
+        }, 1200);
+      }
+    };
+  }
+
+  getState(): Promise<BootstrapState> {
+    return this.request("/api/state");
+  }
+
+  updateSettings(settings: KaiFullSettings): Promise<{ settings: KaiFullSettings; configured_providers: string[] }> {
+    return this.request("/api/settings", { method: "PUT", body: JSON.stringify(settings) });
+  }
+
+  setApiKey(provider: string, api_key: string): Promise<{ ok: boolean; configured_providers: string[] }> {
+    return this.request("/api/settings/api-key", { method: "POST", body: JSON.stringify({ provider, api_key }) });
+  }
+
+  createProject(name: string, root_path: string, description = ""): Promise<ProjectItem> {
+    return this.request("/api/projects", { method: "POST", body: JSON.stringify({ name, root_path, description }) });
+  }
+
+  deleteProject(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/projects/${id}`, { method: "DELETE" });
+  }
+
+  listConversations(q = "", projectId?: string | null): Promise<ConversationItem[]> {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (projectId) params.set("project_id", projectId);
+    const qs = params.toString();
+    return this.request(`/api/conversations${qs ? `?${qs}` : ""}`);
+  }
+
+  createConversation(title = "New Chat", project_id: string | null = null): Promise<ConversationItem> {
+    return this.request("/api/conversations", { method: "POST", body: JSON.stringify({ title, project_id }) });
+  }
+
+  patchConversation(id: string, patch: { title?: string; project_id?: string | null; clear_project?: boolean; pinned?: boolean }): Promise<ConversationItem> {
+    return this.request(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+  }
+
+  deleteConversation(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/conversations/${id}`, { method: "DELETE" });
+  }
+
+  listMessages(conversationId: string): Promise<ChatMessage[]> {
+    return this.request(`/api/conversations/${conversationId}/messages`);
+  }
+
+  sendMessage(payload: {
+    conversation_id: string | null;
+    text: string;
+    attachments?: AttachmentItem[];
+    source?: string;
+    speak_reply?: boolean;
+  }): Promise<{ ok: boolean; conversation_id: string }> {
+    return this.request("/api/chat", { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  cancelChat(conversationId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/chat/${conversationId}/cancel`, { method: "POST" });
+  }
+
+  async uploadAttachment(file: File): Promise<AttachmentItem> {
+    const fd = new FormData();
+    fd.append("file", file);
+    return this.request("/api/attachments/upload", { method: "POST", body: fd });
+  }
+
+  listMemories(q = "", projectId?: string | null): Promise<MemoryItem[]> {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (projectId) params.set("project_id", projectId);
+    const qs = params.toString();
+    return this.request(`/api/memories${qs ? `?${qs}` : ""}`);
+  }
+
+  createMemory(key: string, content: string, scope: "global" | "project" = "global", project_id: string | null = null): Promise<MemoryItem> {
+    return this.request("/api/memories", { method: "POST", body: JSON.stringify({ key, content, scope, project_id }) });
+  }
+
+  deleteMemory(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/memories/${id}`, { method: "DELETE" });
+  }
+
+  listTasks(conversationId?: string): Promise<TaskItem[]> {
+    const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+    return this.request(`/api/tasks${qs}`);
+  }
+
+  cancelTask(taskId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/tasks/${taskId}/cancel`, { method: "POST" });
+  }
+
+  resolveConfirmation(id: string, approved: boolean, edited_payload: Record<string, unknown> = {}, reason = ""): Promise<{ ok: boolean }> {
+    return this.request(`/api/confirmations/${id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ approved, edited_payload, reason }),
+    });
+  }
+
+  emergencyStop(): Promise<{ ok: boolean }> {
+    return this.request("/api/emergency-stop", { method: "POST" });
+  }
+
+  getVoiceDevices(): Promise<{ index: number; name: string }[]> {
+    return this.request("/api/voice/devices");
+  }
+
+  getVoices(): Promise<{ id: string; label: string; engine: string }[]> {
+    return this.request("/api/voice/voices");
+  }
+
+  startBackgroundListening(): Promise<VoiceStatus> {
+    return this.request("/api/voice/background/start", { method: "POST" });
+  }
+
+  stopBackgroundListening(): Promise<VoiceStatus> {
+    return this.request("/api/voice/background/stop", { method: "POST" });
+  }
+
+  startPushToTalk(): Promise<VoiceStatus> {
+    return this.request("/api/voice/ptt/start", { method: "POST" });
+  }
+
+  stopPushToTalk(): Promise<{ ok: boolean; transcript: string }> {
+    return this.request("/api/voice/ptt/stop", { method: "POST" });
+  }
+
+  stopSpeaking(): Promise<{ ok: boolean }> {
+    return this.request("/api/voice/speak/stop", { method: "POST" });
+  }
+
+  toggleMute(muted?: boolean): Promise<VoiceStatus> {
+    const qs = muted === undefined ? "" : `?muted=${muted}`;
+    return this.request(`/api/voice/mute${qs}`, { method: "POST" });
+  }
+
+  setCompanionState(state: string, message = ""): Promise<unknown> {
+    return this.request("/api/companion/state", { method: "POST", body: JSON.stringify({ state, message }) });
+  }
+}
+
+export const kaiApi = new KaiApiClient();
