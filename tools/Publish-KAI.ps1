@@ -34,6 +34,10 @@ while ((Get-Process -Name 'Kai.Desktop','kai-desktop' -ErrorAction SilentlyConti
 }
 
 New-Item -ItemType Directory -Path $release -Force | Out-Null
+# Remove legacy .NET MVP binaries from release folder so only the native desktop app remains
+Get-ChildItem -Path $release -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -like 'Kai.*' -or $_.Name -like 'System.*' -or $_.Name -eq 'runtimes'
+} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item -Path $exeSource -Destination (Join-Path $release 'kai-desktop.exe') -Force
 $wv2 = Join-Path $targetRelease 'WebView2Loader.dll'
 if (Test-Path $wv2) {

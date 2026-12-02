@@ -5,6 +5,10 @@ description = "KAI Windows Desktop Companion, AI Assistant & Windows Agent"
 authors = ["Ansh-Limbani"]
 edition = "2021"
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
