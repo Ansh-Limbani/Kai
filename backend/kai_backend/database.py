@@ -138,6 +138,21 @@ class Database:
                     decision TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS training_examples (
+                    id TEXT PRIMARY KEY,
+                    language TEXT NOT NULL,
+                    utterance TEXT NOT NULL,
+                    normalized_intent TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    arguments_json TEXT NOT NULL DEFAULT '{}',
+                    assistant_reply TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'seed',
+                    verified INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_training_utterance ON training_examples(lower(utterance));
                 """
             )
 
@@ -372,10 +387,10 @@ class Database:
     def list_messages(self, conversation_id: str, limit: int = 200) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT ?",
+                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (conversation_id, limit),
             ).fetchall()
-            return [self._row_to_message(r) for r in rows]
+            return [self._row_to_message(r) for r in reversed(rows)]
 
     @staticmethod
     def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
@@ -508,9 +523,173 @@ class Database:
                 result.append(t)
             return result
 
+    def clear_completed_tasks(self) -> int:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM tasks WHERE status != 'in_progress'")
+            return int(cur.rowcount or 0)
+
+    def search_tasks(
+        self,
+        query: str = "",
+        *,
+        status: str = "all",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        q = (query or "").strip().lower()
+        st = (status or "all").strip().lower()
+        rows = self.list_tasks(limit=max(30, min(limit * 3, 120)))
+        matched: list[dict[str, Any]] = []
+        for task in rows:
+            if st != "all" and str(task.get("status") or "").lower() != st:
+                continue
+            if q:
+                blob = " ".join(
+                    [
+                        str(task.get("id") or ""),
+                        str(task.get("title") or ""),
+                        str(task.get("current_step") or ""),
+                        str(task.get("summary") or ""),
+                        str(task.get("error") or ""),
+                        " ".join(f"{s.get('label', '')} {s.get('detail', '')}" for s in (task.get("steps") or [])),
+                    ]
+                ).lower()
+                if not all(tok in blob for tok in q.split() if tok):
+                    continue
+            matched.append(task)
+            if len(matched) >= limit:
+                break
+        return matched
+
+    def list_audit_log(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
+        q = (query or "").strip()
+        with self.connect() as conn:
+            if q:
+                like = f"%{q}%"
+                rows = conn.execute(
+                    "SELECT * FROM audit_log WHERE action LIKE ? OR detail LIKE ? ORDER BY created_at DESC LIMIT ?",
+                    (like, like, max(1, min(limit, 80))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?",
+                    (max(1, min(limit, 80)),),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
     def log_audit(self, action: str, detail: str, risk: str, decision: str) -> None:
         with self.connect() as conn:
             conn.execute(
                 "INSERT INTO audit_log (id, action, detail, risk, decision, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (uuid.uuid4().hex[:14], action, detail[:1000], risk, decision, utc_now()),
             )
+
+    # --- Multilingual Training Examples & Self-Learning ---
+    def upsert_training_example(
+        self,
+        *,
+        language: str,
+        utterance: str,
+        normalized_intent: str,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        assistant_reply: str = "",
+        source: str = "manual",
+        verified: bool = True,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        clean_utt = " ".join((utterance or "").strip().split())
+        args_json = json.dumps(arguments or {}, ensure_ascii=False)
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM training_examples WHERE lower(utterance) = lower(?)",
+                (clean_utt,),
+            ).fetchone()
+            if existing:
+                tid = str(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE training_examples
+                    SET language = ?, normalized_intent = ?, tool_name = ?, arguments_json = ?,
+                        assistant_reply = ?, source = ?, verified = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        language.strip() or "auto",
+                        normalized_intent.strip(),
+                        tool_name.strip(),
+                        args_json,
+                        assistant_reply.strip(),
+                        source.strip() or "manual",
+                        int(bool(verified)),
+                        now,
+                        tid,
+                    ),
+                )
+            else:
+                tid = uuid.uuid4().hex[:12]
+                conn.execute(
+                    """
+                    INSERT INTO training_examples
+                    (id, language, utterance, normalized_intent, tool_name, arguments_json, assistant_reply, source, verified, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tid,
+                        language.strip() or "auto",
+                        clean_utt,
+                        normalized_intent.strip(),
+                        tool_name.strip(),
+                        args_json,
+                        assistant_reply.strip(),
+                        source.strip() or "manual",
+                        int(bool(verified)),
+                        now,
+                        now,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM training_examples WHERE id = ?", (tid,)).fetchone()
+            return self._row_to_training_example(row)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _row_to_training_example(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            item["arguments"] = json.loads(item.pop("arguments_json", "{}") or "{}")
+        except json.JSONDecodeError:
+            item["arguments"] = {}
+        item["verified"] = bool(item.get("verified", 1))
+        return item
+
+    def list_training_examples(self, language: str = "", query: str = "", limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            sql = "SELECT * FROM training_examples WHERE 1=1"
+            params: list[Any] = []
+            if language.strip() and language.strip().lower() != "all":
+                sql += " AND lower(language) = lower(?)"
+                params.append(language.strip())
+            if query.strip():
+                like = f"%{query.strip()}%"
+                sql += " AND (utterance LIKE ? OR normalized_intent LIKE ? OR tool_name LIKE ?)"
+                params.extend([like, like, like])
+            sql += " ORDER BY updated_at DESC LIMIT ?"
+            params.append(max(1, min(int(limit), 1000)))
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_training_example(r) for r in rows]
+
+    def get_training_stats(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM training_examples").fetchone()[0])
+            by_lang = {
+                str(r["language"]): int(r["cnt"])
+                for r in conn.execute("SELECT language, COUNT(*) AS cnt FROM training_examples GROUP BY language").fetchall()
+            }
+            by_src = {
+                str(r["source"]): int(r["cnt"])
+                for r in conn.execute("SELECT source, COUNT(*) AS cnt FROM training_examples GROUP BY source").fetchall()
+            }
+            return {"total": total, "by_language": by_lang, "by_source": by_src}
+
+    def delete_training_example(self, example_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM training_examples WHERE id = ?", (example_id,))
+            return cur.rowcount > 0

@@ -30,6 +30,25 @@ class MemoryManager:
     def forget(self, memory_id: str) -> bool:
         return self.db.delete_memory(memory_id)
 
+    def forget_matching(self, key_or_id: str, project_id: str | None = None) -> dict[str, Any]:
+        needle = (key_or_id or "").strip()
+        if not needle:
+            return {"ok": False, "error": "Provide a memory ID or key to forget."}
+        if self.db.delete_memory(needle):
+            return {"ok": True, "deleted": 1, "id": needle, "message": f"Forgot memory '{needle}'."}
+        low = needle.lower()
+        candidates = self.db.list_memories(project_id=project_id)
+        if not candidates and project_id:
+            candidates = self.db.list_memories()
+        exact = [m for m in candidates if str(m.get("key") or "").strip().lower() == low]
+        deleted = 0
+        for m in exact:
+            if self.db.delete_memory(str(m["id"])):
+                deleted += 1
+        if deleted == 0:
+            return {"ok": False, "error": f"No memory matching '{needle}' was found."}
+        return {"ok": True, "deleted": deleted, "key": needle, "message": f"Forgot {deleted} memory item(s) matching '{needle}'."}
+
     def build_context_block(self, project_id: str | None = None, limit: int = 20) -> str:
         memories = self.db.list_memories(project_id=project_id)[:limit]
         projects = self.db.list_projects()

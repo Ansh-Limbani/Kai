@@ -6,20 +6,31 @@ import {
   CheckCircle2,
   Clock,
   FolderOpen,
+  Heart,
+  Laugh,
   Loader2,
   Maximize2,
   Mic,
   MicOff,
   Moon,
+  Music,
   Send,
   Settings,
   Sparkles,
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
+import {
+  FUNNY_JOKES_MULTILINGUAL,
+  pickRandomQuip,
+  REACTION_RESPONSES,
+  WITTY_IDLE_QUIPS,
+  type MascotReaction,
+} from "../shared/kaiHumor";
 import {
   applyCompanionPlacement,
   exitApplication,
@@ -55,12 +66,29 @@ export const CompanionApp: React.FC = () => {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [activeTask, setActiveTask] = useState<TaskItem | null>(null);
+  const [activeTasks, setActiveTasks] = useState<TaskItem[]>([]);
   const [pendingConf, setPendingConf] = useState<ConfirmationRequest | null>(null);
   const [editedPrompt, setEditedPrompt] = useState("");
+  const [autoSubmitPrompt, setAutoSubmitPrompt] = useState(false);
   const [input, setInput] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [bubbleVisible, setBubbleVisible] = useState(true);
+  const [mascotReaction, setMascotReaction] = useState<MascotReaction>("none");
+  const [hoverMascot, setHoverMascot] = useState(false);
+  const [pointerNorm, setPointerNorm] = useState<{ x: number; y: number } | null>(null);
+  const reactionResetRef = useRef<number | null>(null);
+
+  const triggerPlayReaction = useCallback((kind: MascotReaction, customText?: string) => {
+    setMascotReaction("none");
+    window.requestAnimationFrame(() => setMascotReaction(kind));
+    if (reactionResetRef.current) window.clearTimeout(reactionResetRef.current);
+    reactionResetRef.current = window.setTimeout(() => setMascotReaction("none"), 1700);
+    const quip =
+      customText ??
+      (kind !== "none" ? pickRandomQuip(REACTION_RESPONSES[kind]) : pickRandomQuip(WITTY_IDLE_QUIPS));
+    setCompanion((prev) => ({ ...prev, message: quip }));
+    setBubbleVisible(true);
+  }, []);
 
   const mascotRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -94,9 +122,11 @@ export const CompanionApp: React.FC = () => {
         setVoice(state.voice);
         setCompanion(state.companion);
         setProjects(state.projects);
+        setActiveTasks(state.tasks.filter((t) => t.status === "in_progress"));
         setPendingConf(state.pending_confirmations[0] ?? null);
         if (state.pending_confirmations[0]?.details?.editable_prompt) {
           setEditedPrompt(String(state.pending_confirmations[0].details.editable_prompt));
+          setAutoSubmitPrompt(Boolean(state.pending_confirmations[0].details?.auto_submit));
         }
         const firstConv = state.conversations[0];
         if (firstConv) {
@@ -161,11 +191,17 @@ export const CompanionApp: React.FC = () => {
         setMessages((prev) => prev.map((x) => (x.id === m.id ? m : x)));
       } else if (t === "task_updated") {
         const task = ev.task as TaskItem;
-        setActiveTask(task.status === "in_progress" ? task : null);
+        setActiveTasks((prev) => {
+          const rest = prev.filter((x) => x.id !== task.id);
+          return task.status === "in_progress" ? [task, ...rest] : rest;
+        });
+      } else if (t === "tasks_cleared") {
+        setActiveTasks((prev) => prev.filter((x) => x.status === "in_progress"));
       } else if (t === "confirmation_required") {
         const c = ev.confirmation as ConfirmationRequest;
         setPendingConf(c);
         setEditedPrompt(String(c.details?.editable_prompt || ""));
+        setAutoSubmitPrompt(Boolean(c.details?.auto_submit));
         setPanelOpen(true);
       } else if (t === "confirmation_resolved") {
         setPendingConf((prev) => (prev && prev.id === ev.id ? null : prev));
@@ -434,52 +470,90 @@ export const CompanionApp: React.FC = () => {
               <div className="font-semibold text-amber-200">{pendingConf.title}</div>
               <div className="text-slate-300 text-[11px] leading-relaxed">{pendingConf.description}</div>
               {Boolean(pendingConf.details?.editable_prompt) && (
-                <textarea
-                  value={editedPrompt}
-                  onChange={(e) => setEditedPrompt(e.target.value)}
-                  rows={3}
-                  className="w-full rounded-lg bg-black/40 border border-white/15 p-2 text-[11px] text-slate-100 focus:outline-none focus:border-amber-400"
-                />
+                <>
+                  <textarea
+                    value={editedPrompt}
+                    onChange={(e) => setEditedPrompt(e.target.value)}
+                    rows={3}
+                    className="w-full rounded-lg bg-black/40 border border-white/15 p-2 text-[11px] text-slate-100 focus:outline-none focus:border-amber-400"
+                  />
+                  <label className="flex items-center gap-1.5 text-[10.5px] text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoSubmitPrompt}
+                      onChange={(e) => setAutoSubmitPrompt(e.target.checked)}
+                      className="accent-amber-500 w-3 h-3"
+                    />
+                    <span>Auto-submit after paste</span>
+                  </label>
+                </>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-1.5">
                 <button
                   onClick={() => void kaiApi.resolveConfirmation(pendingConf.id, false)}
                   className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-[11px]"
                 >
                   Cancel
                 </button>
+                {["click_ui_element", "type_text", "press_hotkey", "mouse_drag", "tile_windows", "control_window", "send_discord_dm", "send_app_message", "run_ui_sequence", "ask_chatgpt"].includes(
+                  pendingConf.tool_name
+                ) && (
+                  <button
+                    onClick={() => void kaiApi.resolveConfirmation(pendingConf.id, true, {}, "", true)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px]"
+                  >
+                    Allow All
+                  </button>
+                )}
                 <button
                   onClick={() =>
                     void kaiApi.resolveConfirmation(
                       pendingConf.id,
                       true,
-                      pendingConf.details?.editable_prompt ? { prompt: editedPrompt, auto_submit: false } : {}
+                      pendingConf.details?.editable_prompt
+                        ? { prompt: editedPrompt, auto_submit: autoSubmitPrompt }
+                        : {}
                     )
                   }
                   className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] flex items-center gap-1"
                 >
-                  <Check className="w-3 h-3" /> Allow
+                  <Check className="w-3 h-3" /> {pendingConf.details?.editable_prompt && autoSubmitPrompt ? "Send" : "Allow"}
                 </button>
               </div>
             </div>
           )}
 
-          {/* Active Task Mini Card */}
-          {activeTask && (
-            <div className="mx-2.5 mt-2 p-2 rounded-xl bg-white/[0.04] border border-white/10 text-[11px]">
-              <div className="flex items-center justify-between font-medium text-amber-200">
-                <span>{activeTask.title}</span>
-                <button
-                  onClick={() => void kaiApi.cancelTask(activeTask.id)}
-                  className="text-rose-300 hover:text-rose-200 text-[10px]"
-                >
-                  Stop
-                </button>
+          {/* Active Multi-Task Queue Mini Cards */}
+          {activeTasks.length > 0 && (
+            <div className="mx-2.5 mt-2 space-y-1.5 max-h-28 overflow-y-auto">
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-amber-300/90 px-0.5">
+                <span>Running Tasks ({activeTasks.length})</span>
+                {activeTasks.length > 1 && (
+                  <button
+                    onClick={() => void kaiApi.cancelAllTasks()}
+                    className="text-rose-300 hover:text-rose-200 normal-case"
+                  >
+                    Cancel All
+                  </button>
+                )}
               </div>
-              <div className="mt-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                <div className="h-full bg-amber-400 transition-all duration-300" style={{ width: `${activeTask.progress}%` }} />
-              </div>
-              <div className="mt-1 text-slate-400 truncate">{activeTask.current_step}</div>
+              {activeTasks.map((task) => (
+                <div key={task.id} className="p-2 rounded-xl bg-white/[0.04] border border-white/10 text-[11px]">
+                  <div className="flex items-center justify-between font-medium text-amber-200 gap-2">
+                    <span className="truncate">{task.title}</span>
+                    <button
+                      onClick={() => void kaiApi.cancelTask(task.id)}
+                      className="text-rose-300 hover:text-rose-200 text-[10px] shrink-0"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                  <div className="mt-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className="h-full bg-amber-400 transition-all duration-300" style={{ width: `${task.progress}%` }} />
+                  </div>
+                  <div className="mt-1 text-slate-400 truncate">{task.current_step}</div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -538,6 +612,17 @@ export const CompanionApp: React.FC = () => {
 
           {/* Input + Real-Time Voice Controls */}
           <div className="p-2.5 border-t border-white/10 bg-black/25 flex items-center gap-1.5">
+            <button
+              onClick={() => (voice?.ptt_active ? void kaiApi.stopPushToTalk() : void kaiApi.startPushToTalk())}
+              title={voice?.ptt_active ? "Stop recording & send" : "Click to speak one command"}
+              className={`p-2 rounded-xl border text-[11px] transition ${
+                voice?.ptt_active
+                  ? "bg-amber-500 text-slate-950 border-amber-300 animate-pulse"
+                  : "bg-white/[0.06] hover:bg-white/12 text-slate-200 border-white/10"
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+            </button>
             <button
               onClick={() => void handleLiveVoiceToggle()}
               title={voice?.live_voice ? "End real-time voice chat" : "Start instant real-time voice chat"}
@@ -673,42 +758,97 @@ export const CompanionApp: React.FC = () => {
           </div>
         )}
 
-        {/* Interactive Mascot */}
+        {/* Interactive Playable Mascot */}
         <div
           ref={mascotRef}
-          onMouseDown={onMascotMouseDown}
-          onDoubleClick={() => {
-            if (clickDebounceTimer.current) {
-              window.clearTimeout(clickDebounceTimer.current);
-              clickDebounceTimer.current = null;
-            }
-            setPanelOpen(false);
-            void openMainWindow("chat");
+          onMouseEnter={() => setHoverMascot(true)}
+          onMouseLeave={() => {
+            setHoverMascot(false);
+            setPointerNorm(null);
           }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setContextMenuOpen((o) => !o);
+          onMouseMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setPointerNorm({
+              x: ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1,
+              y: ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1,
+            });
           }}
-          title="Click to chat · Double-click to open KAI · Drag to move · Right-click for menu"
-          className="pointer-events-auto relative cursor-grab active:cursor-grabbing group"
+          className="pointer-events-auto relative flex flex-col items-center gap-1"
         >
-          {/* Visible microphone indicator badge on mascot when active */}
-          {voice?.mic_active && (
+          {/* Floating Play Dock shown on hover when not open */}
+          {hoverMascot && !panelOpen && (
             <div
-              title="Microphone active"
-              className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 border-2 border-[#16171d] flex items-center justify-center shadow"
+              onMouseDown={(e) => e.stopPropagation()}
+              className="kai-animate-in flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#11141d]/92 backdrop-blur-md border border-amber-400/25 shadow-lg"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+              <button
+                onClick={() => triggerPlayReaction("boop")}
+                title="Boop KAI"
+                className="p-1 rounded-full hover:bg-amber-500/25 text-amber-300 transition"
+              >
+                <Heart className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => triggerPlayReaction("dance")}
+                title="Dance!"
+                className="p-1 rounded-full hover:bg-cyan-500/25 text-cyan-300 transition"
+              >
+                <Music className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => triggerPlayReaction("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
+                title="Tell a multilingual joke"
+                className="p-1 rounded-full hover:bg-emerald-500/25 text-emerald-300 transition"
+              >
+                <Laugh className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => triggerPlayReaction("treat")}
+                title="Give fuel snack"
+                className="p-1 rounded-full hover:bg-amber-500/25 text-yellow-300 transition"
+              >
+                <Zap className="w-3 h-3" />
+              </button>
             </div>
           )}
-          <KaiMascotCanvas
-            state={effectiveMascotState}
-            size={mascotSize}
-            intensity={settings?.companion.animation_intensity ?? "normal"}
-            idleAnimation={settings?.companion.idle_animation ?? true}
-            micLevel={micLevel}
-            className="drop-shadow-[0_6px_14px_rgba(0,0,0,0.55)] transition-transform duration-150 group-hover:scale-105"
-          />
+
+          <div
+            onMouseDown={onMascotMouseDown}
+            onDoubleClick={() => {
+              if (clickDebounceTimer.current) {
+                window.clearTimeout(clickDebounceTimer.current);
+                clickDebounceTimer.current = null;
+              }
+              setPanelOpen(false);
+              void openMainWindow("chat");
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenuOpen((o) => !o);
+            }}
+            title="Click to chat · Hover for Play Dock · Double-click to open Studio · Drag to move"
+            className="relative cursor-grab active:cursor-grabbing group"
+          >
+            {/* Visible microphone indicator badge on mascot when active */}
+            {voice?.mic_active && (
+              <div
+                title="Microphone active"
+                className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 border-2 border-[#16171d] flex items-center justify-center shadow"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+              </div>
+            )}
+            <KaiMascotCanvas
+              state={effectiveMascotState}
+              size={mascotSize}
+              intensity={settings?.companion.animation_intensity ?? "normal"}
+              idleAnimation={settings?.companion.idle_animation ?? true}
+              micLevel={micLevel}
+              reaction={mascotReaction}
+              pointerNorm={pointerNorm}
+              className="drop-shadow-[0_10px_22px_rgba(245,158,11,0.28)] transition-transform duration-150 group-hover:scale-105"
+            />
+          </div>
         </div>
       </div>
     </div>

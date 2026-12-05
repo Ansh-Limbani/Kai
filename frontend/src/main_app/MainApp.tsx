@@ -9,11 +9,14 @@ import {
   EyeOff,
   FileText,
   FolderPlus,
+  Heart,
   Image as ImageIcon,
+  Laugh,
   Layers,
   MessageSquarePlus,
   Mic,
   MicOff,
+  Music,
   OctagonAlert,
   PanelLeftClose,
   PanelLeftOpen,
@@ -28,9 +31,17 @@ import {
   VolumeX,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
+import {
+  FUNNY_JOKES_MULTILINGUAL,
+  pickRandomQuip,
+  REACTION_RESPONSES,
+  WITTY_IDLE_QUIPS,
+  type MascotReaction,
+} from "../shared/kaiHumor";
 import {
   applyCompanionPlacement,
   hideCompanionWindow,
@@ -74,7 +85,10 @@ const ImagePreview: React.FC<{ path: string; name: string }> = ({ path, name }) 
 };
 
 export const MainApp: React.FC = () => {
-  const [view, setView] = useState<NavView>("chat");
+  const initialTab = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("tab") : null;
+  const [view, setView] = useState<NavView>(
+    initialTab === "settings" || initialTab === "tasks" || initialTab === "memory" ? initialTab : "chat"
+  );
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [settings, setSettings] = useState<KaiFullSettings | null>(null);
   const [providerCatalog, setProviderCatalog] = useState<Record<string, { base_url: string; models: string[] }>>({});
@@ -88,17 +102,36 @@ export const MainApp: React.FC = () => {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [editedPrompts, setEditedPrompts] = useState<Record<string, string>>({});
+  const [autoSubmitMap, setAutoSubmitMap] = useState<Record<string, boolean>>({});
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [micLevel, setMicLevel] = useState(0);
   const [companion, setCompanion] = useState<CompanionLiveStatus>({
     state: "idle",
     message: "Hi, I'm KAI! I'm here to help you.",
   });
+  const [heroReaction, setHeroReaction] = useState<MascotReaction>("none");
+  const [heroQuip, setHeroQuip] = useState<string>(() => pickRandomQuip(WITTY_IDLE_QUIPS, 0));
+  const [heroPointer, setHeroPointer] = useState<{ x: number; y: number } | null>(null);
+  const heroReactionTimer = useRef<number | null>(null);
+
+  const playWithHero = (reaction: MascotReaction, explicitQuip?: string) => {
+    setHeroReaction("none");
+    window.requestAnimationFrame(() => setHeroReaction(reaction));
+    if (heroReactionTimer.current) window.clearTimeout(heroReactionTimer.current);
+    heroReactionTimer.current = window.setTimeout(() => setHeroReaction("none"), 1750);
+    setHeroQuip(
+      explicitQuip ??
+        (reaction !== "none" ? pickRandomQuip(REACTION_RESPONSES[reaction]) : pickRandomQuip(WITTY_IDLE_QUIPS))
+    );
+  };
 
   const [searchQuery, setSearchQuery] = useState("");
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingMsgIds, setStreamingMsgIds] = useState<string[]>([]);
+  const [taskFilter, setTaskFilter] = useState<"all" | "in_progress" | "completed" | "failed">("all");
+  const [taskSearchQuery, setTaskSearchQuery] = useState("");
+  const [lastVoiceTranscript, setLastVoiceTranscript] = useState("");
   const [addingProject, setAddingProject] = useState(false);
   const [newProjName, setNewProjName] = useState("");
   const [newProjPath, setNewProjPath] = useState("");
@@ -134,6 +167,16 @@ export const MainApp: React.FC = () => {
         setConversations(state.conversations);
         setTasks(state.tasks);
         setPendingConfirmations(state.pending_confirmations);
+        const initPrompts: Record<string, string> = {};
+        const initAuto: Record<string, boolean> = {};
+        for (const c of state.pending_confirmations) {
+          if (c.details?.editable_prompt) {
+            initPrompts[c.id] = String(c.details.editable_prompt);
+            initAuto[c.id] = Boolean(c.details?.auto_submit);
+          }
+        }
+        setEditedPrompts(initPrompts);
+        setAutoSubmitMap(initAuto);
         setVoice(state.voice);
         setCompanion(state.companion);
 
@@ -165,6 +208,14 @@ export const MainApp: React.FC = () => {
         });
       } else if (t === "voice_status") {
         setVoice(ev.status as VoiceStatus);
+      } else if (t === "voice_transcript") {
+        const spokenText = String(ev.text || "").trim();
+        if (spokenText) {
+          setLastVoiceTranscript(spokenText);
+          window.setTimeout(() => {
+            setLastVoiceTranscript((cur) => (cur === spokenText ? "" : cur));
+          }, 5000);
+        }
       } else if (t === "mic_level") {
         setMicLevel(Number(ev.level || 0));
       } else if (t === "settings_updated") {
@@ -182,18 +233,21 @@ export const MainApp: React.FC = () => {
         const msg = ev.message as ChatMessage;
         if (msg.conversation_id === activeConvRef.current) {
           setMessages((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
+          if (msg.role === "assistant" && !msg.content) {
+            setStreamingMsgIds((prev) => (prev.includes(msg.id) ? prev : [...prev, msg.id]));
+          }
         }
         void kaiApi.listConversations().then(setConversations);
       } else if (t === "chat_stream_delta") {
         const mid = String(ev.message_id || "");
         const content = String(ev.content || "");
         if (ev.conversation_id === activeConvRef.current) {
-          setIsStreaming(true);
+          setStreamingMsgIds((prev) => (prev.includes(mid) ? prev : [...prev, mid]));
           setMessages((prev) => prev.map((m) => (m.id === mid ? { ...m, content } : m)));
         }
       } else if (t === "chat_stream_done") {
         const msg = ev.message as ChatMessage;
-        setIsStreaming(false);
+        setStreamingMsgIds((prev) => prev.filter((id) => id !== msg.id));
         if (msg.conversation_id === activeConvRef.current) {
           setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
         }
@@ -208,11 +262,14 @@ export const MainApp: React.FC = () => {
           }
           return [task, ...prev];
         });
+      } else if (t === "tasks_cleared") {
+        setTasks((prev) => prev.filter((x) => x.status === "in_progress"));
       } else if (t === "confirmation_required") {
         const c = ev.confirmation as ConfirmationRequest;
         setPendingConfirmations((prev) => [...prev.filter((x) => x.id !== c.id), c]);
         if (c.details?.editable_prompt) {
           setEditedPrompts((prev) => ({ ...prev, [c.id]: String(c.details.editable_prompt) }));
+          setAutoSubmitMap((prev) => ({ ...prev, [c.id]: Boolean(c.details?.auto_submit) }));
         }
       } else if (t === "confirmation_resolved") {
         const id = String(ev.id || "");
@@ -309,7 +366,6 @@ export const MainApp: React.FC = () => {
       setInput("");
       setAttachments([]);
     }
-    setIsStreaming(true);
     const shouldSpeak = Boolean(
       settings?.voice.tts_enabled && !voice?.tts_muted && (settings?.voice.speak_text_replies || voice?.live_voice)
     );
@@ -321,6 +377,27 @@ export const MainApp: React.FC = () => {
       speak_reply: shouldSpeak,
     });
   };
+
+  const isStreaming = streamingMsgIds.length > 0;
+  const activeTaskCount = useMemo(() => tasks.filter((t) => t.status === "in_progress").length, [tasks]);
+  const filteredTasks = useMemo(() => {
+    const base = taskFilter === "all" ? tasks : tasks.filter((t) => t.status === taskFilter);
+    const q = taskSearchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((t) => {
+      const hay = [
+        t.id,
+        t.title,
+        t.current_step,
+        t.summary,
+        t.error,
+        ...(t.steps || []).map((s) => `${s.label} ${s.detail}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    });
+  }, [tasks, taskFilter, taskSearchQuery]);
 
   const handleSaveSettings = async (next: KaiFullSettings) => {
     const res = await kaiApi.updateSettings(next);
@@ -336,7 +413,7 @@ export const MainApp: React.FC = () => {
 
   const activeConversation = conversations.find((c) => c.id === activeConvId) ?? null;
   const conversationTasks = useMemo(
-    () => tasks.filter((t) => !activeConvId || t.conversation_id === activeConvId || t.status === "in_progress").slice(0, 4),
+    () => tasks.filter((t) => t.status === "in_progress" || !activeConvId || t.conversation_id === activeConvId),
     [tasks, activeConvId]
   );
 
@@ -524,7 +601,7 @@ export const MainApp: React.FC = () => {
               <button
                 key={item.id}
                 onClick={() => setView(item.id)}
-                className={`py-2 rounded-xl flex flex-col items-center gap-1 transition ${
+                className={`relative py-2 rounded-xl flex flex-col items-center gap-1 transition ${
                   view === item.id
                     ? "bg-amber-500/18 text-amber-300 border border-amber-400/25"
                     : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
@@ -532,6 +609,11 @@ export const MainApp: React.FC = () => {
               >
                 {item.icon}
                 <span>{item.label}</span>
+                {item.id === "tasks" && activeTaskCount > 0 && (
+                  <span className="absolute top-1 right-2 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-bold text-[9px]">
+                    {activeTaskCount}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -755,21 +837,70 @@ export const MainApp: React.FC = () => {
         )}
 
         {view === "tasks" && (
-          <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full space-y-3">
-            <div className="flex items-center justify-between mb-2">
+          <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
               <div>
                 <h2 className="text-lg font-semibold text-white">Task Activity Journal</h2>
                 <p className="text-xs text-slate-400">
-                  Real-time execution log synchronized with the floating companion bubble.
+                  Manage concurrent background tasks, file operations, and reminders synchronized with the floating companion.
                 </p>
               </div>
+              <div className="flex items-center gap-2">
+                {activeTaskCount > 0 && (
+                  <button
+                    onClick={() => void kaiApi.cancelAllTasks()}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 text-xs font-medium"
+                  >
+                    Cancel All Active ({activeTaskCount})
+                  </button>
+                )}
+                <button
+                  onClick={() => void kaiApi.clearCompletedTasks()}
+                  className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-slate-200 text-xs"
+                >
+                  Clear Finished
+                </button>
+              </div>
             </div>
-            {tasks.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { id: "all", label: `All (${tasks.length})` },
+                    { id: "in_progress", label: `Running (${activeTaskCount})` },
+                    { id: "completed", label: `Completed (${tasks.filter((t) => t.status === "completed").length})` },
+                    { id: "failed", label: `Failed (${tasks.filter((t) => t.status === "failed").length})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setTaskFilter(f.id)}
+                    className={`px-3 py-1 rounded-lg border transition ${
+                      taskFilter === f.id
+                        ? "bg-amber-500/20 border-amber-400/40 text-amber-200 font-medium"
+                        : "bg-white/[0.03] border-white/10 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={taskSearchQuery}
+                  onChange={(e) => setTaskSearchQuery(e.target.value)}
+                  placeholder="Find tasks, workflows, sub-workers..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#161820] border border-white/10 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/40"
+                />
+              </div>
+            </div>
+            {filteredTasks.length === 0 ? (
               <div className="text-center py-12 text-xs text-slate-400 border border-dashed border-white/10 rounded-2xl">
-                No multi-step tasks executed yet.
+                No tasks match the selected filter.
               </div>
             ) : (
-              tasks.map((t) => (
+              filteredTasks.map((t) => (
                 <TaskActivityCard key={t.id} task={t} onCancel={(id) => void kaiApi.cancelTask(id)} />
               ))
             )}
@@ -782,26 +913,100 @@ export const MainApp: React.FC = () => {
             <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
               <div className="max-w-3xl mx-auto space-y-6">
                 {messages.length === 0 ? (
-                  <div className="py-10 flex flex-col items-center text-center space-y-5">
-                    <KaiMascotCanvas state={companion.state} size={96} intensity="normal" />
+                  <div
+                    onMouseMove={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setHeroPointer({
+                        x: ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1,
+                        y: ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1,
+                      });
+                    }}
+                    onMouseLeave={() => setHeroPointer(null)}
+                    className="py-3 flex flex-col items-center text-center space-y-3.5 kai-animate-in"
+                  >
+                    {/* Telemetry Badges */}
+                    <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300 font-medium">
+                        Cloud-Only Flash · Zero Laptop Heat ❄️
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-cyan-500/12 border border-cyan-400/30 text-cyan-200 font-medium">
+                        Parallel Sub-Workers Ready ⚡
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-amber-500/12 border border-amber-400/30 text-amber-200 font-medium">
+                        EN · ગુજરાતી · हिन्दी
+                      </span>
+                    </div>
+
+                    {/* Interactive Playable Hero Stage */}
+                    <div className="relative flex flex-col items-center">
+                      <div className="relative px-7 py-3 rounded-3xl bg-[#11141d]/85 border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.55)] backdrop-blur-md">
+                        <div className="pointer-events-none absolute inset-0 rounded-3xl bg-[radial-gradient(circle_at_50%_40%,rgba(245,158,11,0.14),transparent_65%)]" />
+                        <KaiMascotCanvas
+                          state={companion.state}
+                          size={128}
+                          intensity="lively"
+                          micLevel={micLevel}
+                          reaction={heroReaction}
+                          pointerNorm={heroPointer}
+                          interactive
+                          onInteract={(kind) => playWithHero(kind)}
+                          className="relative z-10 kai-float"
+                        />
+                      </div>
+
+                      {/* Speech / Quip Pill */}
+                      <div className="mt-3 px-4 py-1.5 rounded-full bg-[#151926] border border-amber-400/25 text-xs text-amber-100 shadow-lg max-w-md transition-all">
+                        {heroQuip}
+                      </div>
+
+                      {/* Playable Interaction Dock */}
+                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                        <button
+                          onClick={() => playWithHero("boop")}
+                          className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1.5 transition"
+                        >
+                          <Heart className="w-3 h-3 text-rose-400" /> Boop
+                        </button>
+                        <button
+                          onClick={() => playWithHero("dance")}
+                          className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-cyan-500/20 border border-white/10 hover:border-cyan-400/40 text-[11px] text-slate-200 flex items-center gap-1.5 transition"
+                        >
+                          <Music className="w-3 h-3 text-cyan-300" /> Dance
+                        </button>
+                        <button
+                          onClick={() => playWithHero("spark")}
+                          className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1.5 transition"
+                        >
+                          <Zap className="w-3 h-3 text-amber-300" /> Spark
+                        </button>
+                        <button
+                          onClick={() => playWithHero("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
+                          className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-[11px] text-slate-200 flex items-center gap-1.5 transition"
+                        >
+                          <Laugh className="w-3 h-3 text-emerald-300" /> Joke
+                        </button>
+                      </div>
+                    </div>
+
                     <div>
-                      <h1 className="text-2xl font-bold text-white">Hi, I'm KAI</h1>
-                      <p className="text-sm text-slate-400 mt-1 max-w-md">
-                        Your connected Windows desktop companion and AI agent. Chat here, click my floating companion anywhere on your desktop, or enable{" "}
-                        <span className="text-amber-300 font-medium">Hey KAI</span> voice control.
+                      <h1 className="text-2xl font-bold tracking-tight text-white">Hi, I'm KAI</h1>
+                      <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-lg">
+                        Poke me when I'm bored, or give me 2–3 commands at once in{" "}
+                        <span className="text-amber-300 font-medium">English, ગુજરાતી, or हिन्दी</span> — I'll split them across flash sub-workers!
                       </p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl text-left">
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-2xl text-left">
                       {[
-                        "Prepare a complete prompt for Antigravity to build the Needora homepage.",
-                        "Inspect my Needora project structure and summarize the stack.",
-                        "Take a screenshot and read what is visible on my screen.",
-                        "Copy Needora from D drive to C drive.",
+                        "Open WhatsApp and message mom hi, or open Discord and message krunal5082.",
+                        "ચેટજીપીટી ને પૂછી ને Python script લખાવ અને Antigravity માં મોકલ.",
+                        "दो-तीन काम एक साथ: Chrome खोलो, YouTube चलाओ और AI news ढूँढो।",
+                        "Inspect what is currently visible on my screen and tell me what to fix.",
                       ].map((suggestion) => (
                         <button
                           key={suggestion}
                           onClick={() => void handleSend(suggestion)}
-                          className="p-3.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 hover:border-amber-400/35 text-xs text-slate-200 transition"
+                          className="p-3.5 rounded-xl bg-[#11141d]/90 hover:bg-[#171b26] border border-white/10 hover:border-amber-400/40 text-xs text-slate-200 transition leading-relaxed"
                         >
                           {suggestion}
                         </button>
@@ -914,53 +1119,87 @@ export const MainApp: React.FC = () => {
                   ))}
 
                 {/* Interactive Confirmation Requests */}
-                {pendingConfirmations.map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-4 space-y-3 text-xs shadow-lg"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="font-semibold text-sm text-amber-200 flex items-center gap-2">
-                        <Bot className="w-4 h-4 text-amber-400" /> {c.title}
+                {pendingConfirmations.map((c) => {
+                  const isPromptCard = Boolean(c.details?.editable_prompt);
+                  const autoSubmit = autoSubmitMap[c.id] ?? Boolean(c.details?.auto_submit);
+                  const allowBatchTask = [
+                    "click_ui_element",
+                    "type_text",
+                    "press_hotkey",
+                    "mouse_drag",
+                    "tile_windows",
+                    "control_window",
+                    "send_discord_dm",
+                    "send_app_message",
+                    "run_ui_sequence",
+                    "ask_chatgpt",
+                  ].includes(c.tool_name);
+                  return (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-4 space-y-3 text-xs shadow-lg"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="font-semibold text-sm text-amber-200 flex items-center gap-2">
+                          <Bot className="w-4 h-4 text-amber-400" /> {c.title}
+                        </div>
+                        <span className="text-[10px] uppercase tracking-wider text-amber-300/80">Confirmation Required</span>
                       </div>
-                      <span className="text-[10px] uppercase tracking-wider text-amber-300/80">Confirmation Required</span>
-                    </div>
-                    <p className="text-slate-200 leading-relaxed">{c.description}</p>
-                    {Boolean(c.details?.editable_prompt) && (
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-slate-400">Generated Prompt (editable before KAI places it):</div>
-                        <textarea
-                          value={editedPrompts[c.id] ?? String(c.details.editable_prompt)}
-                          onChange={(e) => setEditedPrompts((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                          rows={6}
-                          className="w-full rounded-xl bg-black/45 border border-white/15 p-3 font-mono text-xs text-slate-100 focus:outline-none focus:border-amber-400"
-                        />
+                      <p className="text-slate-200 leading-relaxed">{c.description}</p>
+                      {isPromptCard && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] text-slate-400">Generated Prompt (editable before KAI places it):</div>
+                          <textarea
+                            value={editedPrompts[c.id] ?? String(c.details.editable_prompt)}
+                            onChange={(e) => setEditedPrompts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                            rows={6}
+                            className="w-full rounded-xl bg-black/45 border border-white/15 p-3 font-mono text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                          />
+                          <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={autoSubmit}
+                              onChange={(e) => setAutoSubmitMap((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                              className="accent-amber-500 w-3.5 h-3.5"
+                            />
+                            <span>Auto-submit in Antigravity (press Enter after pasting)</span>
+                          </label>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button
+                          onClick={() => void kaiApi.resolveConfirmation(c.id, false)}
+                          className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                        {allowBatchTask && (
+                          <button
+                            onClick={() => void kaiApi.resolveConfirmation(c.id, true, {}, "", true)}
+                            className="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-medium"
+                            title="Allow this and subsequent UI actions in this task without extra popups"
+                          >
+                            Allow All in Task
+                          </button>
+                        )}
+                        <button
+                          onClick={() =>
+                            void kaiApi.resolveConfirmation(
+                              c.id,
+                              true,
+                              isPromptCard
+                                ? { prompt: editedPrompts[c.id] ?? c.details.editable_prompt, auto_submit: autoSubmit }
+                                : {}
+                            )
+                          }
+                          className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center gap-1.5"
+                        >
+                          <Check className="w-3.5 h-3.5" /> {isPromptCard && autoSubmit ? "Approve & Send" : "Approve & Execute"}
+                        </button>
                       </div>
-                    )}
-                    <div className="flex justify-end gap-2">
-                      <button
-                        onClick={() => void kaiApi.resolveConfirmation(c.id, false)}
-                        className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={() =>
-                          void kaiApi.resolveConfirmation(
-                            c.id,
-                            true,
-                            c.details?.editable_prompt
-                              ? { prompt: editedPrompts[c.id] ?? c.details.editable_prompt, auto_submit: false }
-                              : {}
-                          )
-                        }
-                        className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold flex items-center gap-1.5"
-                      >
-                        <Check className="w-3.5 h-3.5" /> Approve & Execute
-                      </button>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 <div ref={messagesEndRef} />
               </div>
@@ -1064,6 +1303,20 @@ export const MainApp: React.FC = () => {
                     </button>
                     <button
                       onClick={() =>
+                        voice?.ptt_active ? void kaiApi.stopPushToTalk() : void kaiApi.startPushToTalk()
+                      }
+                      className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
+                        voice?.ptt_active
+                          ? "bg-amber-500 text-slate-950 font-semibold animate-pulse"
+                          : "hover:bg-white/8 text-slate-300"
+                      }`}
+                      title="Click to record one voice command, click again to send"
+                    >
+                      <Mic className="w-4 h-4" />
+                      <span>{voice?.ptt_active ? "Stop Rec" : "Speak"}</span>
+                    </button>
+                    <button
+                      onClick={() =>
                         voice?.live_voice ? void kaiApi.stopLiveVoice() : void kaiApi.startLiveVoice()
                       }
                       className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
@@ -1076,25 +1329,31 @@ export const MainApp: React.FC = () => {
                       <AudioLines className="w-4 h-4" />
                       <span>{voice?.live_voice ? "Live Voice On" : "Live Voice"}</span>
                     </button>
+                    {lastVoiceTranscript && (
+                      <span className="hidden md:inline-block max-w-[200px] truncate text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-400/25 px-2 py-0.5 rounded-full">
+                        Heard: "{lastVoiceTranscript}"
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {isStreaming && activeConvId ? (
+                    {isStreaming && activeConvId && (
                       <button
                         onClick={() => void kaiApi.cancelChat(activeConvId)}
-                        className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-medium flex items-center gap-1.5"
+                        className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-medium flex items-center gap-1.5"
+                        title="Cancel running AI turns in this chat"
                       >
                         <Square className="w-3.5 h-3.5" /> Stop
                       </button>
-                    ) : (
-                      <button
-                        onClick={() => void handleSend()}
-                        disabled={!input.trim() && attachments.length === 0}
-                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition"
-                      >
-                        <Send className="w-3.5 h-3.5" /> Send
-                      </button>
                     )}
+                    <button
+                      onClick={() => void handleSend()}
+                      disabled={!input.trim() && attachments.length === 0}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition"
+                      title="Send message or launch another concurrent task"
+                    >
+                      <Send className="w-3.5 h-3.5" /> Send
+                    </button>
                   </div>
                 </div>
               </div>

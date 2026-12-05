@@ -14,10 +14,17 @@ class TaskCancelledError(Exception):
 class TaskManager:
     """Shared task activity state machine backing both chat Tool Activity Cards and the Mascot Status Bubble."""
 
-    def __init__(self, db: Database, broadcaster: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+    def __init__(
+        self,
+        db: Database,
+        broadcaster: Callable[[dict[str, Any]], Awaitable[None]],
+        notifier: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self.db = db
         self.broadcast = broadcaster
+        self.notifier = notifier
         self._active: dict[str, dict[str, Any]] = {}
+        self._bg_handles: dict[str, asyncio.Task[Any]] = {}
         self._cancelled_ids: set[str] = set()
         self._lock = asyncio.Lock()
 
@@ -151,6 +158,9 @@ class TaskManager:
 
     async def cancel_task(self, task_id: str) -> bool:
         self._cancelled_ids.add(task_id)
+        bg = self._bg_handles.pop(task_id, None)
+        if bg and not bg.done():
+            bg.cancel()
         if task_id in self._active:
             await self.fail_task(task_id, "Cancelled by user.", cancelled=True)
             return True
@@ -161,6 +171,70 @@ class TaskManager:
         for tid in ids:
             await self.cancel_task(tid)
         return len(ids)
+
+    async def clear_completed(self) -> int:
+        removed = self.db.clear_completed_tasks()
+        await self.broadcast({"type": "tasks_cleared", "removed": removed})
+        return removed
+
+    async def schedule_timer(
+        self,
+        label: str,
+        seconds: float,
+        *,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_label = (label or "Timer").strip()
+        duration = max(1.0, min(86400.0, float(seconds)))
+        task = await self.create_task(
+            f"Reminder: {clean_label}",
+            [f"Wait {int(duration)}s", f"Notify: {clean_label}"],
+            conversation_id=conversation_id,
+            bubble_message=f"Timer set: {clean_label} ({int(duration)}s)",
+        )
+        tid = task["id"]
+
+        async def _timer_worker() -> None:
+            try:
+                remaining = duration
+                while remaining > 0:
+                    self.check_cancelled(tid)
+                    chunk = min(1.0, remaining)
+                    await asyncio.sleep(chunk)
+                    remaining -= chunk
+                    pct = int(((duration - max(0.0, remaining)) / duration) * 90)
+                    async with self._lock:
+                        t_obj = self._active.get(tid)
+                        if t_obj:
+                            t_obj["progress"] = pct
+                            t_obj["current_step"] = f"{int(max(0, round(remaining)))}s remaining"
+                            t_obj["updated_at"] = utc_now()
+                            snap = dict(t_obj)
+                            snap["steps"] = [dict(s) for s in t_obj["steps"]]
+                        else:
+                            snap = None
+                    if snap is not None and (int(remaining) % 5 == 0 or remaining <= 1):
+                        self.db.save_task(snap)
+                        await self.broadcast({"type": "task_updated", "task": snap})
+                await self.update_step(tid, 0, "done", progress=95)
+                msg = f"Reminder: {clean_label}"
+                await self.complete_task(tid, msg, bubble_message=msg)
+                await self.broadcast({"type": "companion_status", "state": "notification", "message": msg, "task_id": tid})
+                if self.notifier is not None:
+                    await self.notifier(msg)
+            except (asyncio.CancelledError, TaskCancelledError):
+                pass
+            finally:
+                self._bg_handles.pop(tid, None)
+
+        self._bg_handles[tid] = asyncio.create_task(_timer_worker())
+        return {
+            "ok": True,
+            "task_id": tid,
+            "label": clean_label,
+            "seconds": int(duration),
+            "message": f"Scheduled reminder '{clean_label}' in {int(duration)} seconds.",
+        }
 
     def get_active_tasks(self) -> list[dict[str, Any]]:
         return list(self._active.values())

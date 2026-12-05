@@ -180,19 +180,36 @@ export class KaiApiClient {
     return this.request(`/api/memories/${id}`, { method: "DELETE" });
   }
 
-  listTasks(conversationId?: string): Promise<TaskItem[]> {
-    const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
-    return this.request(`/api/tasks${qs}`);
+  listTasks(conversationId?: string, q?: string): Promise<TaskItem[]> {
+    const params = new URLSearchParams();
+    if (conversationId) params.set("conversation_id", conversationId);
+    if (q) params.set("q", q);
+    const qs = params.toString();
+    return this.request(`/api/tasks${qs ? `?${qs}` : ""}`);
   }
 
   cancelTask(taskId: string): Promise<{ ok: boolean }> {
     return this.request(`/api/tasks/${taskId}/cancel`, { method: "POST" });
   }
 
-  resolveConfirmation(id: string, approved: boolean, edited_payload: Record<string, unknown> = {}, reason = ""): Promise<{ ok: boolean }> {
+  cancelAllTasks(): Promise<{ ok: boolean; cancelled: number }> {
+    return this.request("/api/tasks/cancel-all", { method: "POST" });
+  }
+
+  clearCompletedTasks(): Promise<{ ok: boolean; removed: number }> {
+    return this.request("/api/tasks/completed", { method: "DELETE" });
+  }
+
+  resolveConfirmation(
+    id: string,
+    approved: boolean,
+    edited_payload: Record<string, unknown> = {},
+    reason = "",
+    approve_all_for_task = false
+  ): Promise<{ ok: boolean }> {
     return this.request(`/api/confirmations/${id}/resolve`, {
       method: "POST",
-      body: JSON.stringify({ approved, edited_payload, reason }),
+      body: JSON.stringify({ approved, edited_payload, reason, approve_all_for_task }),
     });
   }
 
@@ -243,6 +260,31 @@ export class KaiApiClient {
 
   setCompanionState(state: string, message = ""): Promise<unknown> {
     return this.request("/api/companion/state", { method: "POST", body: JSON.stringify({ state, message }) });
+  }
+
+  getTrainingStats(): Promise<{ ok: boolean; total: number; by_language: Record<string, number>; by_source: Record<string, number> }> {
+    return this.request("/api/training/stats");
+  }
+
+  generateIndicTraining(payload: {
+    topic?: string;
+    languages?: string[];
+    count?: number;
+    source?: "auto" | "chatgpt_desktop" | "cloud_free" | "teacher_llm";
+  }): Promise<{ ok: boolean; added_count?: number; total_examples?: number; source?: string; message?: string; error?: string }> {
+    return this.request("/api/training/generate", { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  exportFinetuneDataset(): Promise<{
+    ok: boolean;
+    cloud_only?: boolean;
+    export_dir?: string;
+    jsonl_path?: string;
+    colab_script_path?: string;
+    message?: string;
+    error?: string;
+  }> {
+    return this.request("/api/training/export", { method: "POST", body: JSON.stringify({ format: "chatml_colab" }) });
   }
 }
 

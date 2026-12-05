@@ -7,6 +7,7 @@ import io
 import json
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
@@ -22,16 +23,63 @@ import sounddevice as sd
 
 from ..config import get_app_data_dir
 from ..database import Database
+from ..lexicon import TrilingualLexicon
+from .transcript_repair import repair_transcript
 from .wake_word import WakeWordGate
+
+_ORIG_HTTPX_CLIENT = httpx.AsyncClient
+
+
+def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int = 16000) -> np.ndarray:
+    if src_rate == dst_rate or samples.size == 0 or src_rate <= 0:
+        return samples.astype(np.int16, copy=False)
+    dst_len = max(1, int(round(len(samples) * (float(dst_rate) / float(src_rate)))))
+    x_old = np.linspace(0.0, 1.0, num=len(samples), endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=dst_len, endpoint=False)
+    interp = np.interp(x_new, x_old, samples.astype(np.float32))
+    return np.clip(np.round(interp), -32767, 32767).astype(np.int16)
+
+
+def _condition_audio_for_stt(samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """Remove DC offset, strip sub-85Hz rumble, and normalize quiet speech without boosting dead silence."""
+    if samples.size == 0:
+        return samples.astype(np.int16, copy=False)
+    x = samples.astype(np.float32).reshape(-1)
+    x = x - float(np.mean(x))
+    win = max(16, int(sample_rate * 0.012))
+    if len(x) > win * 2:
+        kernel = np.ones(win, dtype=np.float32) / float(win)
+        x = x - np.convolve(x, kernel, mode="same")
+    peak = float(np.max(np.abs(x)))
+    if 180.0 <= peak < 21000.0:
+        gain = min(14.0, 21000.0 / peak)
+        x = x * gain
+    return np.clip(np.round(x), -32767, 32767).astype(np.int16)
+
+
+def _resolve_input_stream_params(device: int | None, target_rate: int = 16000) -> tuple[int, int]:
+    try:
+        sd.check_input_settings(device=device, samplerate=target_rate, channels=1)
+        return target_rate, max(320, int(round(target_rate * 0.03)))
+    except Exception:
+        pass
+    try:
+        info = sd.query_devices(device, "input") if device is not None else sd.query_devices(kind="input")
+        native_rate = int(round(float(info.get("default_samplerate") or 44100.0)))
+        sd.check_input_settings(device=device, samplerate=native_rate, channels=1)
+        return native_rate, max(480, int(round(native_rate * 0.03)))
+    except Exception:
+        return target_rate, max(320, int(round(target_rate * 0.03)))
 
 
 def _pcm_to_wav_bytes(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
+    clean = _condition_audio_for_stt(samples, sample_rate)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        wf.writeframes(samples.astype(np.int16).tobytes())
+        wf.writeframes(clean.tobytes())
     return buf.getvalue()
 
 
@@ -63,11 +111,14 @@ class VoiceEngine:
         broadcaster: Callable[[dict[str, Any]], Awaitable[None]],
         on_command: Callable[[str, bool], Awaitable[None]],
         on_barge_in: Callable[[], Awaitable[None]] | None = None,
+        has_pending_confirmation: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
+        self.lexicon = TrilingualLexicon(db.data_dir)
         self.broadcast = broadcaster
         self.on_command = on_command
         self.on_barge_in = on_barge_in
+        self.has_pending_confirmation = has_pending_confirmation
         self._loop: asyncio.AbstractEventLoop | None = None
 
         self._stream_thread: threading.Thread | None = None
@@ -80,12 +131,14 @@ class VoiceEngine:
 
         # Pipelined TTS state
         self._is_speaking = False
+        self._tts_ended_at = 0.0
         self._speech_epoch = 0
         self._speech_lock = threading.Lock()
         self._tts_text_q: queue.Queue[tuple[int, str]] = queue.Queue()
         self._tts_audio_q: queue.Queue[tuple[int, Path, bool]] = queue.Queue()
         self._mci_alias: str | None = None
         self._tts_workers_started = False
+        self._recent_tts: collections.deque[tuple[float, str]] = collections.deque(maxlen=12)
 
         settings = self.db.get_settings()
         self.gate = WakeWordGate(
@@ -93,8 +146,22 @@ class VoiceEngine:
             sensitivity=settings.voice.wake_word_sensitivity,
         )
         self._vosk_model: Any = None
+        self._stt_client: httpx.AsyncClient | None = None
+        self._stt_loop_id: int | None = None
+        self._stt_lock: asyncio.Lock | None = None
+        self._stt_lock_loop_id: int | None = None
         self._load_optional_vosk()
         self._start_tts_workers()
+
+    async def _post_stt(self, url: str, *, headers: dict[str, str], files: dict[str, Any], data: dict[str, Any]) -> httpx.Response:
+        if httpx.AsyncClient is not _ORIG_HTTPX_CLIENT:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                return await client.post(url, headers=headers, files=files, data=data)
+        cur_loop_id = id(asyncio.get_running_loop())
+        if self._stt_client is None or self._stt_client.is_closed or self._stt_loop_id != cur_loop_id:
+            self._stt_client = httpx.AsyncClient(timeout=12.0)
+            self._stt_loop_id = cur_loop_id
+        return await self._stt_client.post(url, headers=headers, files=files, data=data)
 
     def _load_optional_vosk(self) -> None:
         model_dir = get_app_data_dir() / "models" / "vosk-model-small-en-us-0.15"
@@ -141,8 +208,17 @@ class VoiceEngine:
             devices = sd.query_devices()
             result = []
             for idx, dev in enumerate(devices):
-                if int(dev.get("max_input_channels", 0)) > 0:
-                    result.append({"index": idx, "name": dev.get("name", f"Input {idx}")})
+                if int(dev.get("max_input_channels", 0)) <= 0:
+                    continue
+                raw_name = str(dev.get("name") or f"Input {idx}").strip()
+                try:
+                    api_name = str(sd.query_hostapis(int(dev.get("hostapi", 0))).get("name") or "").strip()
+                except Exception:
+                    api_name = ""
+                if "WDM-KS" in api_name:
+                    continue
+                label = f"{raw_name} ({api_name})" if api_name else raw_name
+                result.append({"index": idx, "name": label})
             return result
         except Exception:
             return []
@@ -150,11 +226,16 @@ class VoiceEngine:
     def list_voices(self) -> list[dict[str, str]]:
         voices: list[dict[str, str]] = [
             {"id": "en-US-AriaNeural", "label": "Aria (Natural Female, US)", "engine": "edge"},
+            {"id": "en-GB-RyanNeural", "label": "Ryan / JARVIS Style (Natural Male, UK)", "engine": "edge"},
             {"id": "en-US-GuyNeural", "label": "Guy (Natural Male, US)", "engine": "edge"},
             {"id": "en-US-JennyNeural", "label": "Jenny (Warm Conversational, US)", "engine": "edge"},
             {"id": "en-GB-SoniaNeural", "label": "Sonia (Natural Female, UK)", "engine": "edge"},
             {"id": "en-IN-NeerjaNeural", "label": "Neerja (Natural Female, India)", "engine": "edge"},
             {"id": "en-IN-PrabhatNeural", "label": "Prabhat (Natural Male, India)", "engine": "edge"},
+            {"id": "gu-IN-DhwaniNeural", "label": "Dhwani (Gujarati Natural Female)", "engine": "edge"},
+            {"id": "gu-IN-NiranjanNeural", "label": "Niranjan (Gujarati Natural Male)", "engine": "edge"},
+            {"id": "hi-IN-SwaraNeural", "label": "Swara (Hindi Natural Female)", "engine": "edge"},
+            {"id": "hi-IN-MadhurNeural", "label": "Madhur (Hindi Natural Male)", "engine": "edge"},
         ]
         try:
             import pyttsx3  # type: ignore
@@ -202,6 +283,11 @@ class VoiceEngine:
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
         await self.broadcast({"type": "companion_status", "state": "idle", "message": "Live voice ended."})
         return self.get_status()
+
+    async def toggle_live_voice(self) -> dict[str, Any]:
+        if self._live_voice:
+            return await self.stop_live_voice()
+        return await self.start_live_voice()
 
     async def start_background_listening(self) -> dict[str, Any]:
         """Only starts when user explicitly turns on background listening."""
@@ -261,14 +347,17 @@ class VoiceEngine:
 
     def _ptt_capture_loop(self) -> None:
         device = self.db.get_settings().voice.input_device
+        stream_rate, block_size = _resolve_input_stream_params(device, self.SAMPLE_RATE)
         try:
-            with sd.InputStream(samplerate=self.SAMPLE_RATE, channels=1, dtype="int16", blocksize=self.BLOCK_SIZE, device=device) as stream:
+            with sd.InputStream(samplerate=stream_rate, channels=1, dtype="int16", blocksize=block_size, device=device) as stream:
                 self._mic_active = True
                 while self._ptt_active:
-                    data, _ = stream.read(self.BLOCK_SIZE)
-                    chunk = data.reshape(-1).copy()
+                    data, _ = stream.read(block_size)
+                    raw_chunk = data.reshape(-1)
+                    chunk = _resample_int16(raw_chunk, stream_rate, self.SAMPLE_RATE).copy()
                     self._ptt_frames.append(chunk)
-                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) / 32768.0
+                    centered = chunk.astype(np.float32) - float(np.mean(chunk))
+                    rms = float(np.sqrt(np.mean(centered ** 2))) / 32768.0
                     self._emit_sync({"type": "mic_level", "level": min(1.0, rms * 8.0)})
         except Exception as exc:
             self._emit_sync({"type": "voice_error", "error": f"Microphone unavailable: {exc}"})
@@ -277,84 +366,98 @@ class VoiceEngine:
 
     def _audio_capture_loop(self) -> None:
         device = self.db.get_settings().voice.input_device
-        pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=6)  # ~180ms pre-roll
+        stream_rate, block_size = _resolve_input_stream_params(device, self.SAMPLE_RATE)
+        pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=12)  # ~360ms pre-roll protects soft starts
         speech_buffer: list[np.ndarray] = []
         in_speech = False
         speech_hits = 0
         silence_blocks = 0
         barge_hits = 0
         noise_floor = 0.008
+        peak_rms = 0.0
         last_level_emit = 0.0
 
         try:
-            with sd.InputStream(samplerate=self.SAMPLE_RATE, channels=1, dtype="int16", blocksize=self.BLOCK_SIZE, device=device) as stream:
+            with sd.InputStream(samplerate=stream_rate, channels=1, dtype="int16", blocksize=block_size, device=device) as stream:
                 self._mic_active = True
                 self._emit_sync({"type": "voice_status", "status": self.get_status()})
                 while self._running:
-                    data, _ = stream.read(self.BLOCK_SIZE)
-                    chunk = data.reshape(-1).copy()
+                    data, _ = stream.read(block_size)
+                    raw_chunk = data.reshape(-1)
+                    chunk = _resample_int16(raw_chunk, stream_rate, self.SAMPLE_RATE).copy()
 
                     if self._ptt_active:
                         self._ptt_frames.append(chunk)
                         continue
 
-                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) / 32768.0
+                    centered = chunk.astype(np.float32) - float(np.mean(chunk))
+                    rms = float(np.sqrt(np.mean(centered ** 2))) / 32768.0
                     now = time.monotonic()
                     if now - last_level_emit > 0.07:
                         self._emit_sync({"type": "mic_level", "level": min(1.0, rms * 8.0)})
                         last_level_emit = now
 
                     sensitivity = self.db.get_settings().voice.wake_word_sensitivity
-                    sens_threshold = max(0.008, 0.036 - (sensitivity * 0.024))
-                    threshold = max(sens_threshold, noise_floor * 2.3)
+                    sens_threshold = max(0.005, 0.026 - (sensitivity * 0.018))
+                    threshold = max(sens_threshold, noise_floor * 2.4)
 
-                    # Instant Barge-In while KAI is speaking
-                    if self._is_speaking:
+                    # Instant Barge-In while KAI is speaking + 500ms post-TTS speaker echo guard
+                    if self._is_speaking or (now - self._tts_ended_at) < 0.50:
                         barge_threshold = max(0.065, threshold * 2.8)
-                        if rms >= barge_threshold:
+                        allow_barge = self._live_voice or not self.db.get_settings().voice.wake_word_enabled
+                        if self._is_speaking and rms >= barge_threshold:
                             barge_hits += 1
                             pre_roll.append(chunk)
-                            if barge_hits >= 5 and self._live_voice:  # ~150ms sustained voice barge-in
+                            if barge_hits >= 5 and allow_barge:  # ~150ms sustained voice barge-in
                                 self.stop_speaking()
                                 if self._loop and self.on_barge_in:
                                     asyncio.run_coroutine_threadsafe(self.on_barge_in(), self._loop)
                                 in_speech = True
                                 silence_blocks = 0
+                                peak_rms = rms
                                 speech_buffer = list(pre_roll)
                                 barge_hits = 0
                         else:
                             barge_hits = 0
-                            pre_roll.append(chunk)
+                            pre_roll.clear()
                         continue
 
                     if not in_speech:
                         # Update adaptive ambient floor smoothly when quiet
-                        noise_floor = 0.95 * noise_floor + 0.05 * min(rms, 0.04)
+                        noise_floor = 0.95 * noise_floor + 0.05 * min(rms, 0.025)
                         pre_roll.append(chunk)
                         if rms >= threshold:
                             speech_hits += 1
-                            if speech_hits >= 2:  # ~60ms fast speech onset
+                            if speech_hits >= 3:  # ~90ms sustained speech onset rejects clicks/taps
                                 in_speech = True
                                 silence_blocks = 0
+                                peak_rms = rms
                                 speech_buffer = list(pre_roll)
                                 speech_hits = 0
                         else:
                             speech_hits = 0
                     else:
                         speech_buffer.append(chunk)
-                        if rms >= threshold * 0.8:
+                        if rms > peak_rms:
+                            peak_rms = rms
+                        if rms >= threshold * 0.68:
                             silence_blocks = 0
                         else:
                             silence_blocks += 1
 
-                        # ~420ms silence (14 * 30ms) cuts instantly in live voice; ~540ms in wake-word
-                        max_silence = 14 if self._live_voice else 18
-                        if silence_blocks >= max_silence or len(speech_buffer) >= 350:
+                        # Patient end-of-speech (~1.02s for brief starts so multi-word phrases aren't split; ~810ms after full clause)
+                        if len(speech_buffer) <= 45:
+                            max_silence = 34
+                        else:
+                            max_silence = 27
+                        if silence_blocks >= max_silence or len(speech_buffer) >= 600:
                             in_speech = False
                             captured = np.concatenate(speech_buffer)
                             speech_buffer.clear()
                             silence_blocks = 0
-                            if len(captured) >= int(self.SAMPLE_RATE * 0.28):
+                            too_weak_blip = len(captured) < int(self.SAMPLE_RATE * 0.48) and peak_rms < (threshold * 1.35)
+                            peak_rms = 0.0
+                            if len(captured) >= int(self.SAMPLE_RATE * 0.38) and not too_weak_blip:
                                 self._process_utterance_sync(captured)
         except Exception as exc:
             self._running = False
@@ -364,86 +467,242 @@ class VoiceEngine:
             self._mic_active = False
             self._emit_sync({"type": "voice_status", "status": self.get_status()})
 
+    async def _enqueue_utterance(self, audio: np.ndarray) -> None:
+        cur_loop_id = id(asyncio.get_running_loop())
+        if self._stt_lock is None or self._stt_lock_loop_id != cur_loop_id:
+            self._stt_lock = asyncio.Lock()
+            self._stt_lock_loop_id = cur_loop_id
+        # Serialize only STT + wake-word decision so rapid spoken commands stay ordered
+        # while the PortAudio read loop never stalls and commands execute concurrently.
+        async with self._stt_lock:
+            await self._handle_utterance(audio, non_blocking_command=True)
+
     def _process_utterance_sync(self, audio: np.ndarray) -> None:
         if not self._loop:
             return
-        fut = asyncio.run_coroutine_threadsafe(self._handle_utterance(audio), self._loop)
-        try:
-            fut.result(timeout=20.0)
-        except Exception:
-            pass
+        asyncio.run_coroutine_threadsafe(self._enqueue_utterance(audio), self._loop)
 
-    async def _handle_utterance(self, audio: np.ndarray) -> None:
+    def _dispatch_command(self, text: str, *, non_blocking: bool) -> Any:
+        if non_blocking:
+            return asyncio.create_task(self.on_command(text, True))
+        return self.on_command(text, True)
+
+    async def _handle_utterance(self, audio: np.ndarray, *, non_blocking_command: bool = False) -> None:
         transcript = await self.transcribe_audio(audio)
         text = transcript.strip()
         if not text:
             return
-        # Ignore common Whisper silence hallucinations on short bursts
-        if text.lower().strip(".!,") in {"you", "thank you", "thanks", "bye", "mbc", "subtitles by"} and len(audio) < self.SAMPLE_RATE * 0.7:
+        # Ignore common Whisper silence/filler hallucinations on short bursts
+        low_clean = text.lower().strip(".!,? ")
+        if low_clean in {
+            "you", "thank you", "thanks", "bye", "mbc", "subtitles by",
+            "in", "the", "a", "an", "um", "uh", "hmm", "hm", "oh", "ah", "so",
+        } and len(audio) < self.SAMPLE_RATE * 1.1:
+            return
+        if self._is_tts_self_echo(text):
             return
 
         voice_cfg = self.db.get_settings().voice
         self.gate.wake_phrase = voice_cfg.wake_word_phrase
         self.gate.sensitivity = voice_cfg.wake_word_sensitivity
 
-        # Live Voice Chat or active 8-second follow-up window -> instant turn!
-        if self._live_voice or not voice_cfg.wake_word_enabled or time.monotonic() < self._follow_up_until:
+        pending_conf = bool(self.has_pending_confirmation and self.has_pending_confirmation())
+        confirm_only_words = {
+            "yes", "yes sir", "yeah", "yep", "ok", "okay", "approve", "approved",
+            "allow", "allow all", "approve all", "yes allow all", "do it all",
+            "allow all sir", "confirm", "affirmative", "go ahead", "do it",
+            "send it", "proceed", "no", "nope", "cancel", "deny", "abort", "reject",
+        }
+        in_wake_window = (
+            self._live_voice
+            or not voice_cfg.wake_word_enabled
+            or time.monotonic() < self._follow_up_until
+            or (pending_conf and low_clean in confirm_only_words)
+        )
+        if in_wake_window:
             low = text.lower().strip(".!? ")
-            if low in ("stop", "stop kai", "stop talking", "cancel", "end voice chat"):
+            if low in ("stop", "stop kai", "stop talking", "cancel", "end voice chat") and not pending_conf:
                 self.stop_speaking()
+                if self.on_barge_in:
+                    await self.on_barge_in()
                 if low == "end voice chat":
                     await self.stop_live_voice()
                 return
             await self.broadcast({"type": "voice_transcript", "text": text})
             await self.broadcast({"type": "companion_status", "state": "thinking", "message": text[:60]})
-            await self.on_command(text, True)
-            self._follow_up_until = time.monotonic() + 8.0
+            if non_blocking_command:
+                self._dispatch_command(text, non_blocking=True)
+            else:
+                await self.on_command(text, True)
+            # Only extend open-mic window in explicit Live Voice mode; wake-word returns cleanly to wake-gated idle
+            if self._live_voice or not voice_cfg.wake_word_enabled:
+                self._follow_up_until = time.monotonic() + 8.0
+            else:
+                self._follow_up_until = 0.0
             return
 
         res = self.gate.accept(text)
         if res.kind == "wake_word":
+            self._follow_up_until = time.monotonic() + 7.0
             await self.broadcast({"type": "wake_word_detected", "text": res.raw_text})
-            await self.broadcast({"type": "companion_status", "state": "listening", "message": "I'm listening..."})
+            await self.broadcast({"type": "companion_status", "state": "listening", "message": "At your service..."})
             await self.broadcast({"type": "voice_status", "status": self.get_status()})
         elif res.kind == "sleep":
             self.stop_speaking()
             self._follow_up_until = 0.0
-            await self.broadcast({"type": "companion_status", "state": "idle", "message": "Okay, standing by."})
+            await self.broadcast({"type": "companion_status", "state": "idle", "message": "Standing by."})
             await self.broadcast({"type": "voice_status", "status": self.get_status()})
         elif res.kind == "command":
+            self._follow_up_until = 0.0
             await self.broadcast({"type": "voice_transcript", "text": res.command})
             await self.broadcast({"type": "companion_status", "state": "listening", "message": f"Heard: {res.command[:48]}"})
-            await self.on_command(res.command, True)
-            self._follow_up_until = time.monotonic() + 8.0
+            if non_blocking_command:
+                self._dispatch_command(res.command, non_blocking=True)
+            else:
+                await self.on_command(res.command, True)
+
+    def _get_glossary_lists(self) -> tuple[list[str], list[str]]:
+        projects: list[str] = []
+        contacts: list[str] = []
+        try:
+            for p in self.db.list_projects()[:12]:
+                pname = str(p.get("name") or "").strip()
+                if pname and pname not in projects:
+                    projects.append(pname)
+            for m in self.db.list_memories()[:12]:
+                mkey = str(m.get("key") or "").strip()
+                mval = str(m.get("content") or "").strip()
+                for cand in (mkey, mval):
+                    low = cand.lower()
+                    if not cand or len(cand) > 28 or any(s in low for s in ("key", "token", "secret", "password")):
+                        continue
+                    if cand not in contacts and cand not in projects:
+                        contacts.append(cand)
+        except Exception:
+            pass
+        return projects, contacts
+
+    def _build_whisper_prompt(self, lang: str = "auto") -> str:
+        projects, contacts = self._get_glossary_lists()
+        lang_low = (lang or "auto").strip().lower()
+        if lang_low == "gu":
+            # Keep Whisper prompt pure Gujarati + English app names (avoid Devanagari script bleed during gu decoding)
+            core = [
+                "હે કાય", "કેમ છો", "વોટ્સએપ", "ક્રોમ", "ડિસ્કોર્ડ", "ચેટજીપીટી",
+                "એન્ટિગ્રેવિટી", "વીએસ કોડ", "યુટ્યુબ", "મમ્મી", "પપ્પા", "ખોલો",
+                "બંધ કરો", "મેસેજ મોકલો", "હાય", "હેલો", "સ્ક્રીનશોટ", "બેટરી ચેક કરો",
+            ]
+            prefix = "ગુજરાતી આદેશો: "
+        elif lang_low == "hi":
+            core = [
+                "हे काई", "नमस्ते", "व्हाट्सएप", "क्रोम", "डिस्कॉर्ड", "चैटजीपीटी",
+                "एंटीग्रैविटी", "वीएस कोड", "यूट्यूब", "मम्मी", "पापा", "खोलो",
+                "बंद करो", "मेसेज भेजो", "हाय", "हेलो", "स्क्रीनशॉट", "बैटरी चेक करो",
+            ]
+            prefix = "हिंदी कमांड: "
+        else:
+            core = [
+                "Hey KAI", "હે કાય", "हे काई", "Jarvis", "Discord", "WhatsApp",
+                "ChatGPT", "Antigravity", "VS Code", "ખોલો", "મોકલો", "ચેક કરો", "खोलो", "भेजो",
+            ]
+            prefix = "Commands (EN/HI/GU): "
+        vocab: list[str] = []
+        for item in [*core, *projects[:8], *contacts[:8]]:
+            if item and item not in vocab:
+                vocab.append(item)
+        return (prefix + ", ".join(vocab))[:320]
+
+    @staticmethod
+    def _extract_verified_whisper_text(payload: dict[str, Any], *, audio_samples: int, sample_rate: int = 16000) -> str:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return ""
+        segments = payload.get("segments")
+        if isinstance(segments, list) and segments:
+            no_speech_vals = [float(seg.get("no_speech_prob", 0.0)) for seg in segments if isinstance(seg, dict)]
+            logprob_vals = [float(seg.get("avg_logprob", -0.5)) for seg in segments if isinstance(seg, dict)]
+            if no_speech_vals:
+                min_no_speech = min(no_speech_vals)
+                mean_no_speech = sum(no_speech_vals) / len(no_speech_vals)
+                mean_logprob = (sum(logprob_vals) / len(logprob_vals)) if logprob_vals else -0.5
+                if min_no_speech >= 0.72:
+                    return ""
+                if mean_no_speech >= 0.55 and mean_logprob <= -1.15:
+                    return ""
+                if mean_logprob <= -1.45 and audio_samples < int(sample_rate * 1.5):
+                    return ""
+        return text
+
+    def _repair_output_text(self, text: str) -> str:
+        projects, contacts = self._get_glossary_lists()
+        apps = ["Discord", "WhatsApp", "Telegram", "Slack", "Microsoft Teams", "ChatGPT", "Antigravity", "VS Code", "Android Studio", "File Explorer"]
+        return repair_transcript(
+            text,
+            projects=projects,
+            contacts_and_facts=[*contacts, *apps],
+            known_word_freq=self.lexicon.is_known_vocab,
+        )
 
     async def transcribe_audio(self, audio: np.ndarray) -> str:
         voice_cfg = self.db.get_settings().voice
         mode = voice_cfg.stt_engine
+        lang = str(getattr(voice_cfg, "stt_language", "en") or "en").strip().lower()
 
         # 1. Local Vosk if model is installed
         if mode == "vosk" and self._vosk_model is not None:
             txt = await asyncio.to_thread(self._transcribe_vosk, audio)
             if txt:
-                return txt
+                return self._repair_output_text(txt)
 
-        # 2. Groq Whisper (fastest & most accurate ~150-250ms, works even when LLM is NVIDIA/OpenRouter!)
+        # 2. Groq Whisper (whisper-large-v3 first for highest accuracy, turbo fallback on error)
         groq_key = self.db.get_api_key("groq")
         if mode in ("groq", "auto") and groq_key:
-            try:
-                wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
-                async with httpx.AsyncClient(timeout=12.0) as client:
-                    files = {"file": ("audio.wav", wav_bytes, "audio/wav")}
-                    data = {"model": "whisper-large-v3-turbo", "language": "en"}
-                    resp = await client.post(
+            wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
+            prompt = self._build_whisper_prompt(lang)
+            for model_name in ("whisper-large-v3", "whisper-large-v3-turbo"):
+                try:
+                    data: dict[str, Any] = {
+                        "model": model_name,
+                        "prompt": prompt,
+                        "temperature": "0",
+                        "response_format": "verbose_json",
+                    }
+                    if lang and lang != "auto":
+                        data["language"] = lang
+                    resp = await self._post_stt(
                         "https://api.groq.com/openai/v1/audio/transcriptions",
                         headers={"Authorization": f"Bearer {groq_key}"},
-                        files=files,
+                        files={"file": ("audio.wav", wav_bytes, "audio/wav")},
                         data=data,
                     )
                     if resp.status_code == 200:
-                        text = (resp.json().get("text") or "").strip()
-                        if text:
-                            return text
+                        text = self._extract_verified_whisper_text(resp.json(), audio_samples=len(audio), sample_rate=self.SAMPLE_RATE)
+                        return self._repair_output_text(text) if text else ""
+                except Exception:
+                    continue
+
+        # 2b. OpenAI Whisper fallback when OpenAI key is configured and Groq wasn't used
+        openai_key = self.db.get_api_key("openai")
+        if mode == "auto" and openai_key:
+            try:
+                wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
+                data = {
+                    "model": "whisper-1",
+                    "prompt": self._build_whisper_prompt(lang),
+                    "temperature": "0",
+                    "response_format": "verbose_json",
+                }
+                if lang and lang != "auto":
+                    data["language"] = lang
+                resp = await self._post_stt(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    files={"file": ("audio.wav", wav_bytes, "audio/wav")},
+                    data=data,
+                )
+                if resp.status_code == 200:
+                    text = self._extract_verified_whisper_text(resp.json(), audio_samples=len(audio), sample_rate=self.SAMPLE_RATE)
+                    return self._repair_output_text(text) if text else ""
             except Exception:
                 pass
 
@@ -451,10 +710,11 @@ class VoiceEngine:
         if self._vosk_model is not None:
             txt = await asyncio.to_thread(self._transcribe_vosk, audio)
             if txt:
-                return txt
+                return self._repair_output_text(txt)
 
         # 4. Windows System.Speech offline fallback
-        return await asyncio.to_thread(self._transcribe_windows_sapi, audio)
+        sapi_txt = await asyncio.to_thread(self._transcribe_windows_sapi, audio)
+        return self._repair_output_text(sapi_txt) if sapi_txt else ""
 
     def _transcribe_vosk(self, audio: np.ndarray) -> str:
         if self._vosk_model is None:
@@ -506,6 +766,26 @@ class VoiceEngine:
             self._speech_epoch += 1
             return self._speech_epoch
 
+    def _is_tts_self_echo(self, transcript: str) -> bool:
+        """Drop accidental mic captures of KAI's own recent TTS speaker playback."""
+        words = set(re.findall(r"[a-z0-9]{3,}", (transcript or "").lower()))
+        if not words:
+            return False
+        now = time.monotonic()
+        t_clean = re.sub(r"\s+", " ", (transcript or "").lower().strip())
+        for ts, spoken in list(self._recent_tts):
+            if (now - ts) > 5.0:
+                continue
+            if len(t_clean) >= 12 and t_clean in spoken:
+                return True
+            s_words = set(re.findall(r"[a-z0-9]{3,}", spoken))
+            if not s_words:
+                continue
+            overlap = len(words & s_words) / max(1, len(words))
+            if len(words) >= 3 and overlap >= 0.72:
+                return True
+        return False
+
     def enqueue_speech(self, text: str, epoch: int | None = None) -> None:
         cfg = self.db.get_settings().voice
         if not cfg.tts_enabled or cfg.tts_muted or not text.strip():
@@ -514,6 +794,7 @@ class VoiceEngine:
             target_epoch = self._speech_epoch if epoch is None else epoch
             if target_epoch != self._speech_epoch:
                 return
+        self._recent_tts.append((time.monotonic(), re.sub(r"\s+", " ", text.lower().strip())))
         self._tts_text_q.put((target_epoch, text.strip()))
 
     async def speak(self, text: str) -> None:
@@ -551,6 +832,14 @@ class VoiceEngine:
         except Exception:
             pass
 
+    @staticmethod
+    def _pick_voice_for_text(text: str, configured_voice: str) -> str:
+        if re.search(r"[\u0A80-\u0AFF]", text or ""):
+            return configured_voice if configured_voice.startswith("gu-IN-") else "gu-IN-DhwaniNeural"
+        if re.search(r"[\u0900-\u097F]", text or ""):
+            return configured_voice if configured_voice.startswith("hi-IN-") else "hi-IN-SwaraNeural"
+        return configured_voice
+
     def _tts_synth_loop(self) -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -561,14 +850,17 @@ class VoiceEngine:
             cfg = self.db.get_settings().voice
             if not cfg.tts_enabled or cfg.tts_muted:
                 continue
+            selected_voice = self._pick_voice_for_text(text, cfg.tts_voice)
             out_path: Path | None = None
             is_wav = False
             try:
-                if cfg.tts_engine in ("auto", "edge") and cfg.tts_voice.endswith("Neural"):
-                    out_path = loop.run_until_complete(self._synth_edge_file(text, cfg.tts_voice, cfg.tts_speed))
+                if cfg.tts_engine in ("auto", "edge") and selected_voice.endswith("Neural"):
+                    out_path = loop.run_until_complete(
+                        asyncio.wait_for(self._synth_edge_file(text, selected_voice, cfg.tts_speed), timeout=8.0)
+                    )
                     is_wav = False
                 if out_path is None and epoch == self._speech_epoch:
-                    out_path = self._synth_sapi_wav(text, cfg.tts_voice, cfg.tts_speed)
+                    out_path = self._synth_sapi_wav(text, selected_voice, cfg.tts_speed)
                     is_wav = True
                 if out_path and epoch == self._speech_epoch:
                     self._tts_audio_q.put((epoch, out_path, is_wav))
@@ -596,7 +888,9 @@ class VoiceEngine:
                 path.unlink(missing_ok=True)
                 if self._tts_audio_q.empty() and self._tts_text_q.empty():
                     self._is_speaking = False
-                    self._follow_up_until = time.monotonic() + 8.0
+                    self._tts_ended_at = time.monotonic()
+                    if self._live_voice:
+                        self._follow_up_until = time.monotonic() + 8.0
                     self._emit_sync({"type": "voice_status", "status": self.get_status()})
                     self._emit_sync(
                         {

@@ -23,6 +23,7 @@ export interface PermissionProfile {
   allow_elevated_operations: boolean;
   confirm_destructive_actions: boolean;
   confirm_external_actions: boolean;
+  autonomous_mode?: boolean;
 }
 
 export interface CompanionSettings {
@@ -48,6 +49,7 @@ export interface VoiceSettings {
   wake_word_phrase: string;
   wake_word_sensitivity: number;
   stt_engine: "auto" | "groq" | "vosk" | "windows";
+  stt_language?: string;
   tts_enabled: boolean;
   tts_muted: boolean;
   speak_text_replies: boolean;
@@ -66,6 +68,8 @@ export interface AiSettings {
   custom_base_url: string;
   temperature: number;
   auto_memory: boolean;
+  flash_mode?: boolean;
+  cloud_only_training?: boolean;
 }
 
 export interface KaiFullSettings {

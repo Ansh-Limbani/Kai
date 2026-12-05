@@ -616,9 +616,7 @@ pub fn run() {
                     }
                     "toggle_live_voice" => {
                         let st = app.state::<AppState>();
-                        let was_on = st.ptt_pressed.fetch_xor(true, Ordering::SeqCst);
-                        let path = if was_on { "/api/voice/live/stop" } else { "/api/voice/live/start" };
-                        post_backend_no_body(st.port, &st.token, path);
+                        post_backend_no_body(st.port, &st.token, "/api/voice/live/toggle");
                     }
                     "toggle_companion" => {
                         let st = app.state::<AppState>();
@@ -670,9 +668,7 @@ pub fn run() {
                     if *shortcut == shortcut_open && event.state == ShortcutState::Pressed {
                         open_main_window(app.clone(), None);
                     } else if *shortcut == shortcut_ptt && event.state == ShortcutState::Pressed {
-                        let was_on = st.ptt_pressed.fetch_xor(true, Ordering::SeqCst);
-                        let path = if was_on { "/api/voice/live/stop" } else { "/api/voice/live/start" };
-                        post_backend_no_body(st.port, &st.token, path);
+                        post_backend_no_body(st.port, &st.token, "/api/voice/live/toggle");
                     } else if *shortcut == shortcut_stop && event.state == ShortcutState::Pressed {
                         st.ptt_pressed.store(false, Ordering::SeqCst);
                         post_backend_no_body(st.port, &st.token, "/api/emergency-stop");

@@ -1,12 +1,17 @@
 import React, { useEffect, useRef } from "react";
+import { MascotReaction } from "../shared/kaiHumor";
 import type { AnimationIntensity, MascotState } from "../shared/types";
 
-interface KaiMascotCanvasProps {
-  state: MascotState;
+export interface KaiMascotCanvasProps {
+  state: MascotState | "offline";
   size: number;
   intensity?: AnimationIntensity;
   idleAnimation?: boolean;
   micLevel?: number;
+  reaction?: MascotReaction;
+  pointerNorm?: { x: number; y: number } | null;
+  interactive?: boolean;
+  onInteract?: (reaction: MascotReaction) => void;
   className?: string;
 }
 
@@ -80,12 +85,17 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
   intensity = "normal",
   idleAnimation = true,
   micLevel = 0,
+  reaction = "none",
+  pointerNorm = null,
+  interactive = false,
+  onInteract,
   className = "",
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const frameRef = useRef(0);
-  const propsRef = useRef({ state, intensity, idleAnimation, micLevel });
-  propsRef.current = { state, intensity, idleAnimation, micLevel };
+  const localPtrRef = useRef<{ x: number; y: number } | null>(null);
+  const propsRef = useRef({ state, intensity, idleAnimation, micLevel, reaction, pointerNorm });
+  propsRef.current = { state, intensity, idleAnimation, micLevel, reaction, pointerNorm };
 
   useEffect(() => {
     const intervalMs =
@@ -103,17 +113,30 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      const { state: st, intensity: inten, idleAnimation: idleAnim, micLevel: mic } = propsRef.current;
+      const {
+        state: st,
+        intensity: inten,
+        idleAnimation: idleAnim,
+        micLevel: mic,
+        reaction: react,
+        pointerNorm: extPtr,
+      } = propsRef.current;
       const tick = frameRef.current;
-      const animate = inten !== "off" && (st !== "idle" || idleAnim);
+      const animate = inten !== "off" && (st !== "idle" || idleAnim || react !== "none");
 
       ctx.clearRect(0, 0, 36, 36);
       ctx.imageSmoothingEnabled = false;
 
-      // Vertical breathing / hop offset
+      // Vertical breathing / hop offset (+ playful dance/boop hops)
       let ox = 2;
       let oy = 3;
-      if (animate) {
+      if (react === "dance") {
+        ox += [0, 1, 1, 0, -1, -1][tick % 6];
+        oy += [0, -2, 0, -1, -2, 0][tick % 6];
+      } else if (react === "boop" || react === "giggle") {
+        oy += tick % 4 < 2 ? -1 : 0;
+        if (react === "giggle") ox += tick % 2 === 0 ? 0 : 1;
+      } else if (animate) {
         if (st === "idle") oy += Math.sin(tick * 0.25) > 0.35 ? -1 : 0;
         else if (st === "listening") oy += tick % 6 < 3 ? 0 : -1;
         else if (st === "speaking") oy += tick % 4 < 2 ? 0 : -1;
@@ -130,7 +153,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
       // Soft ground shadow (skip while dragging/jumping high)
       if (st !== "dragging") {
         ctx.fillStyle = "rgba(18, 10, 6, 0.32)";
-        const sw = st === "success" ? 12 : 16;
+        const sw = st === "success" || react === "dance" ? 12 : 16;
         ctx.fillRect(18 - Math.floor(sw / 2), 32, sw, 2);
       }
 
@@ -150,10 +173,14 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
         for (let x = 0; x < 32; x++) {
           const ch = row[x];
           if (ch === ".") continue;
-          // Sleep squish skips row 24 slightly
           if (st === "sleeping" && y === 24) continue;
           drawPixel(ctx, x + ox, y + oy, PALETTE[ch]);
         }
+      }
+
+      // Extra rosy blush overlay when poked / booped / giggling
+      if (react === "boop" || react === "giggle" || react === "treat") {
+        drawPixels(ctx, [[5, 15, "B"], [8, 15, "B"], [22, 15, "B"], [25, 15, "B"]], ox, oy);
       }
 
       // Animated flame crown tip flicker (rows 1..3)
@@ -187,10 +214,12 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
         }
       }
 
-      // Eyes & Mouth by state
-      const isBlinking = animate && st === "idle" && tick % 34 >= 32;
+      // Eyes & Mouth by state / interactive reaction
+      const isBlinking = animate && st === "idle" && react === "none" && tick % 34 >= 32;
+      const happyReaction = react === "boop" || react === "giggle" || react === "treat";
+      const ptr = extPtr ?? localPtrRef.current;
+
       if (isBlinking || st === "sleeping") {
-        // Peaceful closed eyes
         drawPixels(
           ctx,
           [
@@ -204,8 +233,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           ox,
           oy
         );
-      } else if (st === "success") {
-        // Happy ^ ^ eyes
+      } else if (st === "success" || happyReaction) {
         drawPixels(
           ctx,
           [
@@ -220,7 +248,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           oy
         );
       } else if (st === "error") {
-        // Worried angled eyes
         drawPixels(
           ctx,
           [
@@ -237,7 +264,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           oy
         );
       } else if (st === "thinking") {
-        // Looking up-right thoughtful eyes
         drawPixels(
           ctx,
           [
@@ -253,8 +279,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           ox,
           oy
         );
-      } else if (st === "dragging") {
-        // Wide surprised eyes
+      } else if (st === "speaking" || st === "working") {
         drawPixels(
           ctx,
           [
@@ -279,18 +304,21 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           oy
         );
       } else {
-        // Default lively sparkling eyes (wider when listening)
+        // Default lively sparkling pixel eyes (+ gentle cursor glance)
+        const glanceX = ptr ? (ptr.x > 0.3 ? 1 : 0) : 0;
+        const wL = glanceX > 0 ? 10 : 9;
+        const wR = glanceX > 0 ? 20 : 19;
         const eyePts: Array<[number, number, string]> = [
-          [9, 13, "W"],
-          [10, 13, "E"],
+          [9, 13, wL === 9 ? "W" : "E"],
+          [10, 13, wL === 10 ? "W" : "E"],
           [11, 13, "E"],
           [9, 14, "E"],
           [10, 14, "E"],
           [11, 14, "E"],
           [10, 15, "E"],
           [11, 15, "E"],
-          [19, 13, "W"],
-          [20, 13, "E"],
+          [19, 13, wR === 19 ? "W" : "E"],
+          [20, 13, wR === 20 ? "W" : "E"],
           [21, 13, "E"],
           [19, 14, "E"],
           [20, 14, "E"],
@@ -302,7 +330,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
       }
 
       // Mouth expressions
-      if (st === "speaking") {
+      if (st === "speaking" || react === "giggle" || react === "treat") {
         const mouthPhase = animate ? tick % 3 : 1;
         if (mouthPhase === 0) {
           drawPixels(ctx, [[14, 15, "M"], [15, 15, "M"], [16, 15, "M"]], ox, oy);
@@ -326,11 +354,56 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
         drawPixels(ctx, [[15, 15, "M"], [15, 16, "M"]], ox, oy);
       } else if (st === "error") {
         drawPixels(ctx, [[13, 16, "M"], [14, 15, "M"], [15, 16, "M"], [16, 15, "M"], [17, 16, "M"]], ox, oy);
-      } else if (st === "success") {
+      } else if (st === "success" || react === "boop" || react === "dance") {
         drawPixels(ctx, [[13, 15, "M"], [14, 16, "M"], [15, 16, "M"], [16, 16, "M"], [17, 15, "M"]], ox, oy);
       } else {
-        // Warm gentle smile
         drawPixels(ctx, [[14, 15, "M"], [15, 15, "M"], [16, 15, "M"]], ox, oy);
+      }
+
+      // Playful pixel sparkle / heart bursts during reactions
+      if (react !== "none") {
+        const p = tick % 4;
+        if (react === "boop" || react === "giggle" || react === "treat") {
+          drawPixels(
+            ctx,
+            [
+              [3, 7 - (p % 2), "B"],
+              [4, 6 - (p % 2), "B"],
+              [5, 7 - (p % 2), "B"],
+              [4, 8 - (p % 2), "B"],
+              [31, 6 + (p % 2), "Y"],
+              [30, 11 - (p % 2), "B"],
+            ],
+            0,
+            0
+          );
+        } else if (react === "dance") {
+          drawPixels(
+            ctx,
+            [
+              [3, 9 - (p % 3), "Y"],
+              [4, 8 - (p % 3), "G"],
+              [32, 7 + (p % 3), "G"],
+              [31, 6 + (p % 3), "Y"],
+              [5, 22 - (p % 2), "P"],
+              [30, 21 + (p % 2), "P"],
+            ],
+            0,
+            0
+          );
+        } else if (react === "spark") {
+          drawPixels(
+            ctx,
+            [
+              [4, 6 + (p % 2), "P"],
+              [31, 7 - (p % 2), "Y"],
+              [5, 20 - (p % 2), "P"],
+              [30, 19 + (p % 2), "G"],
+            ],
+            0,
+            0
+          );
+        }
       }
 
       // State particle overlays
@@ -348,7 +421,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           0
         );
       } else if (st === "working") {
-        // Animated working spark gear particles near paws
         const p = tick % 4;
         const coords: Array<[number, number]> = [
           [3, 19],
@@ -373,7 +445,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           0
         );
       } else if (st === "error") {
-        // Cute sweat/concern drop on right brow
         const dropY = 9 + (tick % 4 < 2 ? 0 : 1);
         drawPixels(
           ctx,
@@ -386,7 +457,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           0
         );
       } else if (st === "sleeping") {
-        // Floating Zzz pixel glyph
         const zY = 5 - (Math.floor(tick / 4) % 4);
         drawPixels(
           ctx,
@@ -403,7 +473,6 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           0
         );
       } else if (st === "notification") {
-        // Alert exclamation spark
         drawPixels(
           ctx,
           [
@@ -417,6 +486,8 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           0,
           0
         );
+      } else if (st === "offline") {
+        drawPixel(ctx, 29, 5, "#64748B");
       }
 
       if (animate) {
@@ -430,17 +501,35 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
     return () => window.clearInterval(id);
   }, [intensity]);
 
+  const handleClick = () => {
+    if (!interactive || !onInteract) return;
+    const cycles: MascotReaction[] = ["boop", "giggle", "spark", "dance", "treat"];
+    onInteract(cycles[Math.floor(Math.random() * cycles.length)]);
+  };
+
   return (
     <canvas
       ref={canvasRef}
       width={36}
       height={36}
+      onMouseMove={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        localPtrRef.current = {
+          x: ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1,
+          y: ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1,
+        };
+      }}
+      onMouseLeave={() => {
+        localPtrRef.current = null;
+      }}
+      onClick={interactive && onInteract ? handleClick : undefined}
       style={{
         width: `${size}px`,
         height: `${size}px`,
         imageRendering: "pixelated",
       }}
-      className={className}
+      className={`select-none ${interactive && onInteract ? "cursor-pointer active:scale-95 transition-transform" : ""} ${className}`}
+      aria-label={`KAI Mascot (${state})`}
     />
   );
 };

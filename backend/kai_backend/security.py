@@ -47,15 +47,15 @@ def is_shell_command_blocked(command: str) -> bool:
 
 
 def check_permission(tool_name: str, permissions: PermissionProfile) -> str | None:
-    if tool_name in ("launch_application", "launch_terminal", "control_window", "close_application") and not permissions.allow_application_launch:
+    if tool_name in ("launch_application", "launch_terminal", "control_window", "close_application", "tile_windows") and not permissions.allow_application_launch:
         return "Application and window control is disabled in KAI Permissions."
-    if tool_name in ("open_url",) and not permissions.allow_browser_open:
+    if tool_name in ("open_url", "search_web", "fetch_webpage") and not permissions.allow_browser_open:
         return "Browser actions are disabled in KAI Permissions."
-    if tool_name in ("copy_path", "move_path", "rename_path", "create_directory", "open_folder", "search_files", "read_file", "inspect_project") and not permissions.allow_file_operations:
+    if tool_name in ("copy_path", "move_path", "rename_path", "create_directory", "open_folder", "search_files", "read_file", "inspect_project", "list_directory", "write_file", "grep_files", "edit_file", "file_info") and not permissions.allow_file_operations:
         return "File operations are disabled in KAI Permissions."
-    if tool_name in ("capture_screenshot", "read_screen") and not permissions.allow_screen_reading:
+    if tool_name in ("capture_screenshot", "read_screen", "analyze_screen_with_vision") and not permissions.allow_screen_reading:
         return "Screen reading & screenshots are disabled in KAI Permissions."
-    if tool_name in ("click_ui_element", "type_text", "press_hotkey", "scroll_screen") and not permissions.allow_ui_automation:
+    if tool_name in ("click_ui_element", "type_text", "press_hotkey", "scroll_screen", "mouse_drag", "send_discord_dm", "send_app_message", "run_ui_sequence", "ask_chatgpt") and not permissions.allow_ui_automation:
         return "UI input automation is disabled in KAI Permissions."
     if tool_name in ("prepare_antigravity_prompt", "send_to_antigravity") and not permissions.allow_antigravity_integration:
         return "Antigravity integration is disabled in KAI Permissions."
@@ -84,10 +84,12 @@ class SecurityGate:
         self.db = db
         self.broadcast = broadcaster
         self._pending: dict[str, PendingConfirmation] = {}
+        self._task_auto_approve_convs: set[str] = set()
         self.emergency_stop_event = asyncio.Event()
 
     def trigger_emergency_stop(self) -> None:
         self.emergency_stop_event.set()
+        self._task_auto_approve_convs.clear()
         for pending in list(self._pending.values()):
             if not pending.future.done():
                 pending.future.set_result({"approved": False, "reason": "Emergency stop triggered"})
@@ -96,6 +98,18 @@ class SecurityGate:
 
     def clear_emergency_stop(self) -> None:
         self.emergency_stop_event.clear()
+
+    def clear_task_auto_approve(self, conversation_id: str | None) -> None:
+        if conversation_id:
+            self._task_auto_approve_convs.discard(conversation_id)
+
+    def cancel_conversation_confirmations(self, conversation_id: str | None) -> None:
+        if not conversation_id:
+            return
+        for cid, pending in list(self._pending.items()):
+            if pending.conversation_id == conversation_id and not pending.future.done():
+                pending.future.set_result({"approved": False, "reason": "Superseded by newer request"})
+                self._pending.pop(cid, None)
 
     def list_pending(self) -> list[dict[str, Any]]:
         return [
@@ -123,6 +137,38 @@ class SecurityGate:
         conversation_id: str | None = None,
         timeout_seconds: float = 180.0,
     ) -> dict[str, Any]:
+        perms = self.db.get_settings().permissions
+        detail_map = details or {}
+        is_destructive = tool_name in ("copy_path", "move_path", "rename_path", "write_file", "edit_file", "run_shell_command", "launch_terminal") or (
+            tool_name == "close_application" and bool(detail_map.get("force"))
+        )
+        requires_gate = True
+        if bool(getattr(perms, "autonomous_mode", False)):
+            requires_gate = False
+        elif conversation_id and conversation_id in self._task_auto_approve_convs and not is_destructive:
+            requires_gate = False
+        elif is_destructive:
+            requires_gate = bool(perms.confirm_destructive_actions)
+        elif tool_name in (
+            "send_to_antigravity",
+            "click_ui_element",
+            "type_text",
+            "press_hotkey",
+            "mouse_drag",
+            "tile_windows",
+            "control_window",
+            "close_application",
+            "send_discord_dm",
+            "send_app_message",
+            "run_ui_sequence",
+            "ask_chatgpt",
+        ):
+            requires_gate = bool(perms.confirm_external_actions)
+
+        if not requires_gate:
+            self.db.log_audit(tool_name, description, RiskLevel.SAFE.value, "auto_approved")
+            return {"approved": True, "edited_payload": {}, "reason": "Auto-approved for task or permissions profile"}
+
         loop = asyncio.get_running_loop()
         cid = uuid.uuid4().hex[:12]
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
@@ -133,7 +179,7 @@ class SecurityGate:
             tool_name=tool_name,
             title=title,
             description=description,
-            details=details or {},
+            details=detail_map,
             created_at=utc_now(),
             future=fut,
         )
@@ -169,10 +215,19 @@ class SecurityGate:
         )
         return decision
 
-    def resolve_confirmation(self, confirmation_id: str, approved: bool, edited_payload: dict[str, Any] | None = None, reason: str = "") -> bool:
+    def resolve_confirmation(
+        self,
+        confirmation_id: str,
+        approved: bool,
+        edited_payload: dict[str, Any] | None = None,
+        reason: str = "",
+        approve_all_for_task: bool = False,
+    ) -> bool:
         pending = self._pending.get(confirmation_id)
         if not pending or pending.future.done():
             return False
+        if approved and approve_all_for_task and pending.conversation_id:
+            self._task_auto_approve_convs.add(pending.conversation_id)
         pending.future.set_result(
             {
                 "approved": approved,

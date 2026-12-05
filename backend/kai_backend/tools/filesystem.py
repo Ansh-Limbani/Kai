@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import fnmatch
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,6 +33,26 @@ def resolve_project_or_path(name_or_path: str, memory: MemoryManager) -> Path | 
     raw = (name_or_path or "").strip().strip('"')
     if not raw:
         return None
+
+    low = raw.lower().rstrip(".!?")
+    special_folders: dict[str, Path] = {
+        "downloads": Path.home() / "Downloads",
+        "download": Path.home() / "Downloads",
+        "desktop": Path.home() / "Desktop",
+        "documents": Path.home() / "Documents",
+        "my documents": Path.home() / "Documents",
+        "pictures": Path.home() / "Pictures",
+        "music": Path.home() / "Music",
+        "videos": Path.home() / "Videos",
+        "home": Path.home(),
+        "user folder": Path.home(),
+        "c drive": Path("C:/"),
+        "d drive": Path("D:/"),
+        "e drive": Path("E:/"),
+    }
+    if low in special_folders and special_folders[low].exists():
+        return special_folders[low].resolve()
+
     direct = Path(raw)
     if direct.exists():
         return direct.resolve()
@@ -136,7 +159,7 @@ def inspect_project_dir(target: Path) -> dict[str, Any]:
         pass
 
     snippets: dict[str, str] = {}
-    for cfg in ("package.json", "README.md", "pyproject.toml", "Cargo.toml", "KAI_SPEC.md"):
+    for cfg in ("package.json", "README.md", "pyproject.toml", "Cargo.toml", "KAI_SPEC.md", "next.config.ts", "next.config.mjs"):
         p = target / cfg
         if p.exists() and p.is_file():
             try:
@@ -446,3 +469,226 @@ async def rename_path_verified(
     if not dst.exists():
         return {"ok": False, "error": "Renamed path could not be verified."}
     return {"ok": True, "path": str(dst), "message": f"Renamed to {dst.name}."}
+
+
+def list_directory(path_str: str, limit: int = 80) -> dict[str, Any]:
+    raw = (path_str or "").strip().strip('"')
+    path = Path(raw)
+    if not path.exists() or not path.is_dir():
+        return {"ok": False, "error": f"Directory not found: {path_str}"}
+    entries: list[dict[str, Any]] = []
+    try:
+        items = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        for entry in items[: max(1, min(limit, 200))]:
+            info: dict[str, Any] = {
+                "name": entry.name,
+                "kind": "dir" if entry.is_dir() else "file",
+                "path": str(entry),
+            }
+            if entry.is_file():
+                try:
+                    info["size_bytes"] = entry.stat().st_size
+                except OSError:
+                    pass
+            entries.append(info)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "path": str(path.resolve()), "entries": entries, "count": len(entries)}
+
+
+async def write_text_file_controlled(
+    path_str: str,
+    content: str,
+    *,
+    overwrite: bool = False,
+    security: SecurityGate,
+    conversation_id: str | None = None,
+) -> dict[str, Any]:
+    target = Path(path_str.strip().strip('"'))
+    if target.exists() and target.is_dir():
+        return {"ok": False, "error": f"Target is a directory, not a file: {target}"}
+    existed = target.exists()
+    if existed and not overwrite:
+        return {
+            "ok": False,
+            "error": f"File already exists at '{target}'. Pass overwrite=true after user confirmation to overwrite.",
+        }
+    decision = await security.request_confirmation(
+        tool_name="write_file",
+        title=f"Confirm {'Overwrite' if existed else 'Create'} File: {target.name}",
+        description=f"Write {len(content)} characters to {target}",
+        details={"path": str(target), "overwrite": overwrite, "bytes": len(content.encode('utf-8'))},
+        conversation_id=conversation_id,
+    )
+    if not decision.get("approved"):
+        return {"ok": False, "error": "File write cancelled by user."}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return {
+        "ok": True,
+        "path": str(target.resolve()),
+        "bytes": target.stat().st_size,
+        "message": f"Saved {target.name} ({target.stat().st_size} bytes).",
+    }
+
+
+_BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+    ".exe", ".dll", ".pyd", ".pyc", ".pyo", ".so", ".dylib",
+    ".zip", ".7z", ".tar", ".gz", ".rar", ".pdf",
+    ".mp3", ".wav", ".ogg", ".mp4", ".avi", ".mkv", ".mov",
+    ".db", ".sqlite", ".sqlite3", ".woff", ".woff2", ".ttf", ".otf",
+}
+
+
+def grep_files(
+    query: str,
+    path_or_project: str = "",
+    *,
+    file_pattern: str = "*",
+    regex: bool = False,
+    case_sensitive: bool = False,
+    max_matches: int = 40,
+    memory: MemoryManager | None = None,
+) -> dict[str, Any]:
+    needle = (query or "").strip()
+    if not needle:
+        return {"ok": False, "error": "Provide a non-empty search query for grep_files."}
+
+    root = resolve_project_or_path(path_or_project, memory) if (path_or_project and memory is not None) else (
+        Path(path_or_project.strip().strip('"')).resolve() if path_or_project else Path.home()
+    )
+    if root is None or not root.exists():
+        return {"ok": False, "error": f"Path or project not found: {path_or_project}"}
+
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        pattern = re.compile(needle if regex else re.escape(needle), flags)
+    except re.error as exc:
+        return {"ok": False, "error": f"Invalid regular expression: {exc}"}
+
+    limit = max(1, min(int(max_matches), 100))
+    matches: list[dict[str, Any]] = []
+    files_scanned = 0
+    glob_pat = (file_pattern or "*").strip() or "*"
+
+    def _scan_file(fpath: Path) -> None:
+        nonlocal files_scanned
+        if fpath.suffix.lower() in _BINARY_EXTS:
+            return
+        try:
+            st = fpath.stat()
+            if st.st_size > 1_500_000:
+                return
+            files_scanned += 1
+            text = fpath.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return
+        for idx, line in enumerate(text.splitlines(), start=1):
+            if pattern.search(line):
+                matches.append({
+                    "file": str(fpath),
+                    "line": idx,
+                    "text": line.strip()[:240],
+                })
+                if len(matches) >= limit:
+                    return
+
+    if root.is_file():
+        _scan_file(root)
+    else:
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [d for d in dns if d not in SKIP_DIRS]
+            for fn in fns:
+                if glob_pat != "*" and not fnmatch.fnmatch(fn.lower(), glob_pat.lower()):
+                    continue
+                _scan_file(Path(dp) / fn)
+                if len(matches) >= limit or files_scanned >= 4000:
+                    break
+            if len(matches) >= limit or files_scanned >= 4000:
+                break
+
+    return {
+        "ok": True,
+        "root": str(root),
+        "query": needle,
+        "files_scanned": files_scanned,
+        "match_count": len(matches),
+        "matches": matches,
+        "truncated": len(matches) >= limit or files_scanned >= 4000,
+    }
+
+
+async def edit_text_file_controlled(
+    path_str: str,
+    old_text: str,
+    new_text: str,
+    *,
+    replace_all: bool = False,
+    security: SecurityGate,
+    conversation_id: str | None = None,
+) -> dict[str, Any]:
+    target = Path(path_str.strip().strip('"'))
+    if not target.exists() or not target.is_file():
+        return {"ok": False, "error": f"File not found: {target}"}
+    if not old_text:
+        return {"ok": False, "error": "old_text must be non-empty."}
+
+    try:
+        original = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        return {"ok": False, "error": f"Could not read UTF-8 file '{target}': {exc}"}
+    except UnicodeDecodeError:
+        return {"ok": False, "error": f"File '{target}' is not valid UTF-8 text."}
+
+    count = original.count(old_text)
+    if count == 0:
+        return {"ok": False, "error": f"Target text was not found in {target.name}."}
+    if count > 1 and not replace_all:
+        return {
+            "ok": False,
+            "error": f"Target text matched {count} locations in {target.name}. Pass a more specific old_text snippet or set replace_all=true.",
+        }
+
+    replacements = count if replace_all else 1
+    decision = await security.request_confirmation(
+        tool_name="edit_file",
+        title=f"Confirm File Edit: {target.name}",
+        description=f"Replace {replacements} occurrence(s) in {target}",
+        details={"path": str(target), "replacements": replacements, "old_preview": old_text[:200], "new_preview": new_text[:200]},
+        conversation_id=conversation_id,
+    )
+    if not decision.get("approved"):
+        return {"ok": False, "error": "File edit cancelled by user."}
+
+    updated = original.replace(old_text, new_text) if replace_all else original.replace(old_text, new_text, 1)
+    target.write_text(updated, encoding="utf-8")
+    return {
+        "ok": True,
+        "path": str(target.resolve()),
+        "replacements": replacements,
+        "bytes": target.stat().st_size,
+        "message": f"Updated {target.name} ({replacements} replacement(s)).",
+    }
+
+
+def file_info(path_str: str) -> dict[str, Any]:
+    target = Path((path_str or "").strip().strip('"'))
+    if not target.exists():
+        return {"ok": False, "error": f"Path not found: {path_str}"}
+    st = target.stat()
+    info: dict[str, Any] = {
+        "ok": True,
+        "name": target.name,
+        "path": str(target.resolve()),
+        "kind": "dir" if target.is_dir() else "file",
+        "size_bytes": int(st.st_size),
+        "modified_utc": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+        "created_utc": datetime.fromtimestamp(st.st_ctime, tz=timezone.utc).isoformat(),
+    }
+    if target.is_file() and target.suffix.lower() not in _BINARY_EXTS and st.st_size <= 2_000_000:
+        try:
+            info["line_count"] = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            pass
+    return info

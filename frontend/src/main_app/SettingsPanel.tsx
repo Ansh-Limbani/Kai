@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2 } from "lucide-react";
+import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2, Zap } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import { listMonitors, type MonitorInfo } from "../shared/tauriBridge";
@@ -24,7 +24,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onSaveSettings,
   onSaveApiKey,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>("companion");
+  const initSection = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("section") : null;
+  const [tab, setTab] = useState<SettingsTab>(
+    initSection === "voice" || initSection === "ai" || initSection === "permissions" ? initSection : "companion"
+  );
   const [previewState, setPreviewState] = useState<MascotState>("idle");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [keyStatus, setKeyStatus] = useState("");
@@ -35,10 +38,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [loadingModels, setLoadingModels] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingModel, setTestingModel] = useState(false);
+  const [trainingStats, setTrainingStats] = useState<{ total: number; by_language: Record<string, number> } | null>(null);
+  const [trainingBusy, setTrainingBusy] = useState(false);
+  const [trainingNotice, setTrainingNotice] = useState("");
 
   useEffect(() => {
     void kaiApi.getVoices().then(setVoices).catch(() => {});
     void kaiApi.getVoiceDevices().then(setDevices).catch(() => {});
+    void kaiApi.getTrainingStats().then((s) => setTrainingStats({ total: s.total, by_language: s.by_language })).catch(() => {});
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
 
@@ -359,6 +366,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
 
             <div>
+              <label className="block text-slate-300 mb-1">Speech Recognition Language</label>
+              <select
+                value={settings.voice.stt_language ?? "auto"}
+                onChange={(e) => update({ voice: { ...settings.voice, stt_language: e.target.value } })}
+                className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+              >
+                <option value="auto">Auto-Detect (English + Gujarati + Hindi — Recommended)</option>
+                <option value="gu">Gujarati Focused (gu)</option>
+                <option value="hi">Hindi / Hinglish Focused (hi)</option>
+                <option value="en">English Only (en)</option>
+              </select>
+            </div>
+
+            <div>
               <label className="block text-slate-300 mb-1">Microphone Device</label>
               <select
                 value={settings.voice.input_device ?? ""}
@@ -470,6 +491,43 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           </div>
 
+          <div className="p-3.5 rounded-xl bg-amber-500/[0.06] border border-amber-400/20 flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.ai.flash_mode ?? true}
+                onChange={(e) => update({ ai: { ...settings.ai, flash_mode: e.target.checked } })}
+                className="accent-amber-500 w-4 h-4"
+              />
+              <div>
+                <div className="text-slate-100 font-medium flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
+                  Flash Parallel Sub-Workers & Auto Tool Pruning
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Splits multi-task orders across parallel specialist sub-agents on your fastest LPU/Flash tier.
+                </div>
+              </div>
+            </label>
+            {configuredProviders.includes("groq") && settings.ai.provider !== "Groq" && (
+              <button
+                onClick={() =>
+                  update({
+                    ai: {
+                      ...settings.ai,
+                      provider: "Groq",
+                      model: "openai/gpt-oss-120b",
+                      flash_mode: true,
+                    },
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-semibold flex items-center gap-1.5"
+              >
+                <Zap className="w-3 h-3" /> Use Groq Flash (gpt-oss-120b)
+              </button>
+            )}
+          </div>
+
           <div className="flex items-center justify-between gap-3 pt-1">
             <button
               onClick={async () => {
@@ -516,6 +574,83 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
+          <div className="p-4 rounded-xl bg-black/30 border border-emerald-400/20 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-medium text-slate-200 flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  Cloud-Only Gujarati & Hindi Self-Training Studio
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px]">
+                    Zero Local GPU Heat
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Uses free cloud AI (OpenRouter <code className="text-amber-300">:free</code>, Groq, Gemini, NVIDIA) or ChatGPT Desktop web to teach KAI Gujarati (<span className="text-slate-200">ગુજરાતી</span>) & Hindi (<span className="text-slate-200">हिन्दी</span>) commands, plus exports Google Colab JSONL bundles. Never runs heavy local models on your laptop.
+                </div>
+              </div>
+              {trainingStats && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 text-[10.5px]">
+                  {trainingStats.total} trained examples
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                disabled={trainingBusy}
+                onClick={async () => {
+                  setTrainingBusy(true);
+                  setTrainingNotice("Asking ChatGPT Desktop (free web) to generate Gujarati/Hindi training data...");
+                  try {
+                    const res = await kaiApi.generateIndicTraining({ source: "chatgpt_desktop", count: 12 });
+                    setTrainingNotice(res.message || res.error || "Done.");
+                    const st = await kaiApi.getTrainingStats();
+                    setTrainingStats({ total: st.total, by_language: st.by_language });
+                  } finally {
+                    setTrainingBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/35 text-emerald-200 text-[11px] font-medium transition"
+              >
+                {trainingBusy ? "Cloud Training..." : "Train via ChatGPT (Free)"}
+              </button>
+              <button
+                disabled={trainingBusy}
+                onClick={async () => {
+                  setTrainingBusy(true);
+                  setTrainingNotice("Generating Gujarati & Hindi pairs via free cloud AI (laptop fans staying frosty)...");
+                  try {
+                    const res = await kaiApi.generateIndicTraining({ source: "cloud_free", count: 14 });
+                    setTrainingNotice(res.message || res.error || "Done.");
+                    const st = await kaiApi.getTrainingStats();
+                    setTrainingStats({ total: st.total, by_language: st.by_language });
+                  } finally {
+                    setTrainingBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[11px] font-medium transition"
+              >
+                Train via Free Cloud AI
+              </button>
+              <button
+                disabled={trainingBusy}
+                onClick={async () => {
+                  setTrainingBusy(true);
+                  setTrainingNotice("Exporting ChatML JSONL + Free Cloud Colab QLoRA notebook script...");
+                  try {
+                    const res = await kaiApi.exportFinetuneDataset();
+                    setTrainingNotice(res.message || res.error || "Exported.");
+                  } finally {
+                    setTrainingBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/18 hover:bg-amber-500/28 border border-amber-400/35 text-amber-200 text-[11px] transition"
+              >
+                Export Colab Cloud JSONL
+              </button>
+            </div>
+            {trainingNotice && <div className="text-[11px] text-amber-200/90">{trainingNotice}</div>}
+          </div>
+
           <div className="p-4 rounded-xl bg-black/25 border border-white/8 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="font-medium text-slate-200 flex items-center gap-1.5">
@@ -553,19 +688,45 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
       {tab === "permissions" && (
         <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-3 text-xs">
-          <p className="text-slate-400">
-            Control which Windows capabilities KAI can invoke. Destructive commands remain strictly blocked, and sensitive actions require your confirmation.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-slate-400">
+              Control which Windows capabilities KAI can invoke. Catastrophic OS commands remain blocked, and confirmations can be enabled or bypassed.
+            </p>
+            <button
+              onClick={() =>
+                update({
+                  permissions: {
+                    allow_application_launch: true,
+                    allow_file_operations: true,
+                    allow_browser_open: true,
+                    allow_screen_reading: true,
+                    allow_ui_automation: true,
+                    allow_antigravity_integration: true,
+                    allow_shell_commands: true,
+                    allow_elevated_operations: true,
+                    confirm_destructive_actions: false,
+                    confirm_external_actions: false,
+                    autonomous_mode: true,
+                  },
+                })
+              }
+              className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-semibold"
+            >
+              Grant Full Autonomous Access
+            </button>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
+              { key: "autonomous_mode", label: "Full Autonomous Mode (never ask permission prompts)" },
               { key: "allow_application_launch", label: "Launch & control Windows apps / windows" },
               { key: "allow_file_operations", label: "Search, inspect, copy, move & rename files" },
               { key: "allow_browser_open", label: "Open web URLs in browser" },
               { key: "allow_screen_reading", label: "Capture screenshots & read visible screen UI" },
-              { key: "allow_ui_automation", label: "Click UI elements, type & scroll" },
-              { key: "allow_antigravity_integration", label: "Prepare & place prompts into Antigravity" },
+              { key: "allow_ui_automation", label: "Click UI elements, type, message & scroll" },
+              { key: "allow_antigravity_integration", label: "Prepare & send prompts into Antigravity" },
               { key: "allow_shell_commands", label: "Run non-destructive PowerShell commands" },
               { key: "confirm_external_actions", label: "Require confirmation before external UI actions" },
+              { key: "confirm_destructive_actions", label: "Require confirmation before file edits / shell runs" },
             ].map((item) => {
               const k = item.key as keyof typeof settings.permissions;
               return (

@@ -105,6 +105,27 @@ class ConfirmationResolve(BaseModel):
     approved: bool
     edited_payload: dict[str, Any] = {}
     reason: str = ""
+    approve_all_for_task: bool = False
+
+
+class TeachPhraseRequest(BaseModel):
+    utterance: str
+    tool_name: str
+    arguments: dict[str, Any] = {}
+    normalized_intent: str = ""
+    language: str = ""
+    assistant_reply: str = ""
+
+
+class TrainGenerateRequest(BaseModel):
+    topic: str = "Gujarati & Hindi Windows commands, WhatsApp/Discord messaging, web research, and multi-tasking"
+    languages: list[str] = ["gu", "hi", "gujlish", "hinglish"]
+    count: int = 12
+    source: str = "auto"
+
+
+class ExportFinetuneRequest(BaseModel):
+    format: str = "chatml_colab"
 
 
 class CompanionStatusPayload(BaseModel):
@@ -153,13 +174,36 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
                 latest_companion["message"] = event["message"]
         await hub.broadcast(event)
 
-    tasks = TaskManager(db, broadcast_with_companion_cache)
-    security = SecurityGate(db, broadcast_with_companion_cache)
-
     orchestrator_holder: dict[str, AiOrchestrator] = {}
     voice_holder: dict[str, VoiceEngine] = {}
 
+    async def notify_reminder(msg: str) -> None:
+        v = voice_holder.get("voice")
+        cfg = db.get_settings().voice
+        if v and cfg.tts_enabled and not cfg.tts_muted:
+            await v.speak(msg)
+
+    tasks = TaskManager(db, broadcast_with_companion_cache, notifier=notify_reminder)
+    security = SecurityGate(db, broadcast_with_companion_cache)
+
     async def handle_voice_command(text: str, _live: bool = False) -> None:
+        pending = security.list_pending()
+        if pending:
+            low = text.strip().lower().rstrip(".!?,")
+            approve_all_phrases = {"allow all", "approve all", "yes allow all", "do it all", "always allow", "allow all sir"}
+            approve_phrases = {"yes", "yes sir", "yeah", "yep", "ok", "okay", "approve", "approved", "allow", "confirm", "affirmative", "go ahead", "do it", "send it", "proceed"}
+            deny_phrases = {"no", "nope", "cancel", "deny", "don't", "dont", "abort", "reject"}
+            target_conf = pending[-1]
+            if low in approve_all_phrases:
+                security.resolve_confirmation(target_conf["id"], True, approve_all_for_task=True)
+                return
+            if low in approve_phrases:
+                security.resolve_confirmation(target_conf["id"], True)
+                return
+            if low in deny_phrases:
+                security.resolve_confirmation(target_conf["id"], False, reason="Cancelled by voice")
+                return
+
         orch = orchestrator_holder["orch"]
         convs = db.list_conversations()
         cid = convs[0]["id"] if convs else db.create_conversation("Voice Session")["id"]
@@ -174,13 +218,14 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     async def handle_barge_in() -> None:
         orch = orchestrator_holder.get("orch")
         if orch:
-            await orch.cancel_all_runs()
+            await orch.cancel_ai_runs()
 
     voice = VoiceEngine(
         db=db,
         broadcaster=broadcast_with_companion_cache,
         on_command=handle_voice_command,
         on_barge_in=handle_barge_in,
+        has_pending_confirmation=lambda: bool(security.list_pending()),
     )
     voice_holder["voice"] = voice
 
@@ -481,19 +526,79 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         await broadcast_with_companion_cache({"type": "memories_updated"})
         return {"ok": ok}
 
-    # --- Tasks, Confirmations & Emergency Stop ---
+    # --- Tasks, Workflows, Confirmations & Emergency Stop ---
     @app.get("/api/tasks", dependencies=[Depends(require_auth)])
-    def list_tasks(conversation_id: str | None = None) -> list[dict[str, Any]]:
+    def list_tasks(conversation_id: str | None = None, q: str = "", status: str = "all") -> list[dict[str, Any]]:
+        if q.strip() or (status and status.lower() != "all"):
+            return db.search_tasks(q, status=status, limit=40)
         return db.list_tasks(conversation_id=conversation_id)
+
+    @app.get("/api/workflows", dependencies=[Depends(require_auth)])
+    def list_builtin_workflows() -> dict[str, Any]:
+        from .tools.workflows import list_workflows
+        return list_workflows()
+
+    # --- Multilingual Self-Training & Fine-Tuning Studio ---
+    @app.get("/api/training/stats", dependencies=[Depends(require_auth)])
+    def get_training_stats() -> dict[str, Any]:
+        stats = db.get_training_stats()
+        return {"ok": True, **stats}
+
+    @app.get("/api/training/examples", dependencies=[Depends(require_auth)])
+    def list_training_examples(language: str = "", q: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        return db.list_training_examples(language=language, query=q, limit=limit)
+
+    @app.post("/api/training/teach", dependencies=[Depends(require_auth)])
+    def teach_phrase_api(payload: TeachPhraseRequest) -> dict[str, Any]:
+        return orch.trainer.teach_phrase(
+            utterance=payload.utterance,
+            tool_name=payload.tool_name,
+            arguments=payload.arguments,
+            normalized_intent=payload.normalized_intent,
+            language=payload.language,
+            assistant_reply=payload.assistant_reply,
+        )
+
+    @app.post("/api/training/generate", dependencies=[Depends(require_auth)])
+    async def generate_training_api(payload: TrainGenerateRequest) -> dict[str, Any]:
+        return await orch.tools.execute(
+            "train_kai_from_ai",
+            {
+                "topic": payload.topic,
+                "languages": payload.languages,
+                "count": payload.count,
+                "source": payload.source,
+            },
+        )
+
+    @app.post("/api/training/export", dependencies=[Depends(require_auth)])
+    async def export_training_api(_payload: ExportFinetuneRequest | None = None) -> dict[str, Any]:
+        return orch.trainer.export_finetune_bundle()
 
     @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_auth)])
     async def cancel_task(task_id: str) -> dict[str, Any]:
         ok = await tasks.cancel_task(task_id)
         return {"ok": ok}
 
+    @app.post("/api/tasks/cancel-all", dependencies=[Depends(require_auth)])
+    async def cancel_all_tasks() -> dict[str, Any]:
+        count = await tasks.cancel_all()
+        return {"ok": True, "cancelled": count}
+
+    @app.delete("/api/tasks/completed", dependencies=[Depends(require_auth)])
+    async def clear_completed_tasks() -> dict[str, Any]:
+        removed = await tasks.clear_completed()
+        return {"ok": True, "removed": removed}
+
     @app.post("/api/confirmations/{confirmation_id}/resolve", dependencies=[Depends(require_auth)])
     def resolve_confirmation(confirmation_id: str, payload: ConfirmationResolve) -> dict[str, Any]:
-        ok = security.resolve_confirmation(confirmation_id, payload.approved, payload.edited_payload, payload.reason)
+        ok = security.resolve_confirmation(
+            confirmation_id,
+            payload.approved,
+            payload.edited_payload,
+            payload.reason,
+            approve_all_for_task=payload.approve_all_for_task,
+        )
         if not ok:
             raise HTTPException(status_code=404, detail="Confirmation request not found or already resolved")
         return {"ok": True}
@@ -534,6 +639,10 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     @app.post("/api/voice/live/stop", dependencies=[Depends(require_auth)])
     async def voice_live_stop() -> dict[str, Any]:
         return await voice.stop_live_voice()
+
+    @app.post("/api/voice/live/toggle", dependencies=[Depends(require_auth)])
+    async def voice_live_toggle() -> dict[str, Any]:
+        return await voice.toggle_live_voice()
 
     @app.post("/api/voice/background/start", dependencies=[Depends(require_auth)])
     async def voice_bg_start() -> dict[str, Any]:

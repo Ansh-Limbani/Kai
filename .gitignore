@@ -33,3 +33,10 @@ src-tauri/gen/
 *.db-shm
 .env
 settings.bin
+
+# Cloud training exports & local model caches
+training_exports/
+*.gguf
+checkpoints/
+*.onnx
+dist/

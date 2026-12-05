@@ -76,6 +76,7 @@ class PermissionProfile(BaseModel):
     allow_elevated_operations: bool = False
     confirm_destructive_actions: bool = True
     confirm_external_actions: bool = True
+    autonomous_mode: bool = False
 
 
 class CompanionSettings(BaseModel):
@@ -102,6 +103,7 @@ class VoiceSettings(BaseModel):
     wake_word_phrase: str = "hey kai"
     wake_word_sensitivity: float = Field(default=0.65, ge=0.1, le=1.0)
     stt_engine: str = "auto"  # auto | groq | vosk | windows
+    stt_language: str = "auto"  # auto | en | hi | gu
     tts_enabled: bool = True
     tts_muted: bool = False
     speak_text_replies: bool = True
@@ -120,6 +122,8 @@ class AiSettings(BaseModel):
     custom_base_url: str = ""
     temperature: float = Field(default=0.3, ge=0.0, le=1.5)
     auto_memory: bool = True
+    flash_mode: bool = True  # Parallel flash sub-workers + lowest-latency model routing when keys are configured
+    cloud_only_training: bool = True  # Strictly use free cloud AI / ChatGPT (zero local GPU heat)
 
 
 class KaiFullSettings(BaseModel):
