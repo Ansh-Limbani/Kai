@@ -8,9 +8,20 @@ For the easiest install, open the [latest GitHub release](https://github.com/Ans
 
 The ZIP is portable. It includes the desktop shell and its Python backend, so you do not need to clone the repository or install Python. Windows WebView2 is required; it is already included with current Windows 10/11 systems.
 
-<p align="center">
-  <img src="docs/screenshots/kai-home-studio.png" alt="KAI Desktop home screen with multilingual suggestions and project workspace" width="920" />
-</p>
+<table>
+  <tr>
+    <td width="62%" align="center">
+      <img src="docs/screenshots/kai-home-studio.png" alt="KAI Desktop home screen with multilingual suggestions and project workspace" />
+    </td>
+    <td width="38%" align="center">
+      <img src="docs/screenshots/kai-companion-overlay.png" alt="KAI floating companion hovering on the primary monitor" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>KAI Desktop home workspace</sub></td>
+    <td align="center"><sub>Floating companion on monitor 1</sub></td>
+  </tr>
+</table>
 
 <p align="center">
   <strong>One calm workspace for chat, Windows actions, projects, and voice.</strong><br />
