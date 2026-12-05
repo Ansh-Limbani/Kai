@@ -2798,6 +2798,63 @@ def test_gujarati_joined_postpositions_numerals_and_whisper_prompt(tmp_path: Pat
     assert ex.lexicon.extract_text_glosses("મારું સંગીત વધાર").get("સંગીત") == "music"
 
 
+@pytest.mark.asyncio
+async def test_orphaned_task_reap_cancel_and_delete_endpoint(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from kai_backend.database import Database, utc_now
+    from kai_backend.main import create_app
+    from kai_backend.tasks import TaskManager
+
+    # Seed an orphaned in_progress task left over from an interrupted run
+    db_pre = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    now_s = utc_now()
+    db_pre.save_task({
+        "id": "tsk_orphan_01",
+        "conversation_id": "conv_old",
+        "title": "WhatsApp message to 9909880788",
+        "status": "in_progress",
+        "progress": 0,
+        "current_step": "Open WhatsApp",
+        "summary": "",
+        "error": "",
+        "steps": [{"id": "s1", "step_index": 0, "label": "Open WhatsApp", "status": "in_progress", "detail": ""}],
+        "created_at": now_s,
+        "updated_at": now_s,
+    })
+
+    # Reaping on TaskManager initialization clears stale zombie tasks cleanly
+    async def noop_b(_e): return None
+    tm = TaskManager(db_pre, noop_b)
+    reaped = db_pre.get_task("tsk_orphan_01")
+    assert reaped is not None and reaped["status"] == "cancelled"
+
+    # Non-active DB task seeded after startup can still be cancelled directly and deleted via API
+    app = create_app(data_dir=tmp_path, api_token="sec")
+    client = TestClient(app)
+    client.app.state.db.save_task({
+        "id": "tsk_db_only",
+        "conversation_id": "conv_old",
+        "title": "Stuck background check",
+        "status": "in_progress",
+        "progress": 10,
+        "current_step": "Checking",
+        "summary": "",
+        "error": "",
+        "steps": [{"id": "s2", "step_index": 0, "label": "Checking", "status": "in_progress", "detail": ""}],
+        "created_at": now_s,
+        "updated_at": now_s,
+    })
+    hdrs = {"Authorization": "Bearer sec"}
+    c_res = client.post("/api/tasks/tsk_db_only/cancel", headers=hdrs)
+    assert c_res.status_code == 200 and c_res.json()["ok"] is True
+    assert client.app.state.db.get_task("tsk_db_only")["status"] == "cancelled"
+
+    d_res = client.delete("/api/tasks/tsk_db_only", headers=hdrs)
+    assert d_res.status_code == 200 and d_res.json()["ok"] is True
+    assert client.app.state.db.get_task("tsk_db_only") is None
+
+
+
 
 
 

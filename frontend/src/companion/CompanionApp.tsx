@@ -61,7 +61,9 @@ export const CompanionApp: React.FC = () => {
   });
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [micLevel, setMicLevel] = useState(0);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("open") === "1"
+  );
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);

@@ -346,6 +346,9 @@ async def send_discord_dm(
         await task_manager.complete_task(tid, res["message"], bubble_message=f"Messaged {clean_recipient} on Discord.")
         res["task_id"] = tid
         return res
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err)
@@ -688,6 +691,9 @@ async def ask_chatgpt(
         await task_manager.complete_task(tid, res["message"], bubble_message="Captured response from ChatGPT.")
         res["task_id"] = tid
         return res
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err)
@@ -1218,6 +1224,9 @@ async def send_app_message(
         await task_manager.complete_task(tid, res["message"], bubble_message=f"Messaged {clean_recipient} on {display}.")
         res["task_id"] = tid
         return res
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err)
@@ -1401,6 +1410,9 @@ async def run_ui_sequence(
             "results": results,
             "message": summary,
         }
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err)
@@ -1498,25 +1510,32 @@ async def run_named_workflow(
             bubble_message="Running system health audit...",
         )
         tid = tid_task["id"]
-        sys_info, windows = await asyncio.gather(
-            asyncio.to_thread(get_system_info),
-            asyncio.to_thread(list_windows, False),
-        )
-        await task_manager.update_step(tid, 0, "done")
-        task_rows = db.list_tasks(limit=25) if db else []
-        active = [t for t in task_rows if t.get("status") == "in_progress" and t.get("id") != tid]
-        failed = [t for t in task_rows if t.get("status") == "failed"][:5]
-        await task_manager.complete_task(tid, "System health audit completed.", bubble_message="Health audit done.")
-        return {
-            "ok": True,
-            "workflow": wf,
-            "task_id": tid,
-            "system": sys_info,
-            "open_windows": [str(w.get("title") or "") for w in windows[:12]],
-            "active_tasks": len(active),
-            "recent_failed_tasks": [{"id": t["id"], "title": t["title"], "error": t.get("error", "")} for t in failed],
-            "message": f"CPU {sys_info.get('cpu_logical_cores', '?')} cores, RAM {sys_info.get('memory', {}).get('load_percent', '?')}%, {len(windows)} open windows, {len(active)} active task(s).",
-        }
+        try:
+            sys_info, windows = await asyncio.gather(
+                asyncio.to_thread(get_system_info),
+                asyncio.to_thread(list_windows, False),
+            )
+            await task_manager.update_step(tid, 0, "done")
+            task_rows = db.list_tasks(limit=25) if db else []
+            active = [t for t in task_rows if t.get("status") == "in_progress" and t.get("id") != tid]
+            failed = [t for t in task_rows if t.get("status") == "failed"][:5]
+            await task_manager.complete_task(tid, "System health audit completed.", bubble_message="Health audit done.")
+            return {
+                "ok": True,
+                "workflow": wf,
+                "task_id": tid,
+                "system": sys_info,
+                "open_windows": [str(w.get("title") or "") for w in windows[:12]],
+                "active_tasks": len(active),
+                "recent_failed_tasks": [{"id": t["id"], "title": t["title"], "error": t.get("error", "")} for t in failed],
+                "message": f"CPU {sys_info.get('cpu_logical_cores', '?')} cores, RAM {sys_info.get('memory', {}).get('load_percent', '?')}%, {len(windows)} open windows, {len(active)} active task(s).",
+            }
+        except asyncio.CancelledError:
+            await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+            raise
+        except Exception as exc:
+            await task_manager.fail_task(tid, str(exc))
+            return {"ok": False, "workflow": wf, "task_id": tid, "error": str(exc)}
 
     if wf == "project_deep_scan":
         proj_target = (target or query).strip()
@@ -1565,21 +1584,28 @@ async def run_named_workflow(
             bubble_message=f"Researching '{q[:32]}'...",
         )
         tid = tid_task["id"]
-        res = await research_web(q, max_results=5, fetch_top=2)
-        if not res.get("ok"):
-            await task_manager.fail_task(tid, str(res.get("error") or "Research failed."))
-            return {**res, "workflow": wf, "task_id": tid}
-        await task_manager.update_step(tid, 0, "done")
-        lines = [f"### Research Brief: {q}"]
-        if res.get("instant_answer"):
-            lines.append(f"**Summary**: {res['instant_answer']}")
-        for idx_r, r in enumerate(res.get("results") or [], 1):
-            lines.append(f"{idx_r}. **{r.get('title')}** — {r.get('snippet')} ({r.get('url')})")
-        brief = "\n".join(lines)
-        if copy_to_clipboard:
-            await asyncio.to_thread(set_clipboard_text, brief)
-        await task_manager.complete_task(tid, f"Compiled brief ({len(res.get('results') or [])} sources).", bubble_message="Research brief ready.")
-        return {**res, "workflow": wf, "task_id": tid, "brief": brief, "message": f"Compiled live research brief with {len(res.get('results') or [])} sources."}
+        try:
+            res = await research_web(q, max_results=5, fetch_top=2)
+            if not res.get("ok"):
+                await task_manager.fail_task(tid, str(res.get("error") or "Research failed."))
+                return {**res, "workflow": wf, "task_id": tid}
+            await task_manager.update_step(tid, 0, "done")
+            lines = [f"### Research Brief: {q}"]
+            if res.get("instant_answer"):
+                lines.append(f"**Summary**: {res['instant_answer']}")
+            for idx_r, r in enumerate(res.get("results") or [], 1):
+                lines.append(f"{idx_r}. **{r.get('title')}** — {r.get('snippet')} ({r.get('url')})")
+            brief = "\n".join(lines)
+            if copy_to_clipboard:
+                await asyncio.to_thread(set_clipboard_text, brief)
+            await task_manager.complete_task(tid, f"Compiled brief ({len(res.get('results') or [])} sources).", bubble_message="Research brief ready.")
+            return {**res, "workflow": wf, "task_id": tid, "brief": brief, "message": f"Compiled live research brief with {len(res.get('results') or [])} sources."}
+        except asyncio.CancelledError:
+            await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+            raise
+        except Exception as exc:
+            await task_manager.fail_task(tid, str(exc))
+            return {"ok": False, "workflow": wf, "task_id": tid, "error": str(exc)}
 
     if wf == "workspace_setup":
         proj_target = (target or query).strip()

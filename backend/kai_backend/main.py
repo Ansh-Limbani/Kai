@@ -590,6 +590,11 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         removed = await tasks.clear_completed()
         return {"ok": True, "removed": removed}
 
+    @app.delete("/api/tasks/{task_id}", dependencies=[Depends(require_auth)])
+    async def delete_task_api(task_id: str) -> dict[str, Any]:
+        deleted = await tasks.delete_task(task_id)
+        return {"ok": deleted}
+
     @app.post("/api/confirmations/{confirmation_id}/resolve", dependencies=[Depends(require_auth)])
     def resolve_confirmation(confirmation_id: str, payload: ConfirmationResolve) -> dict[str, Any]:
         ok = security.resolve_confirmation(

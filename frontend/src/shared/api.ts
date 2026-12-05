@@ -200,6 +200,10 @@ export class KaiApiClient {
     return this.request("/api/tasks/completed", { method: "DELETE" });
   }
 
+  deleteTask(taskId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  }
+
   resolveConfirmation(
     id: string,
     approved: boolean,

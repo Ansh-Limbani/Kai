@@ -27,6 +27,7 @@ class TaskManager:
         self._bg_handles: dict[str, asyncio.Task[Any]] = {}
         self._cancelled_ids: set[str] = set()
         self._lock = asyncio.Lock()
+        self.db.reap_orphaned_tasks()
 
     def is_cancelled(self, task_id: str) -> bool:
         return task_id in self._cancelled_ids
@@ -164,13 +165,36 @@ class TaskManager:
         if task_id in self._active:
             await self.fail_task(task_id, "Cancelled by user.", cancelled=True)
             return True
+        persisted = self.db.get_task(task_id)
+        if persisted and persisted.get("status") == "in_progress":
+            for s in persisted.get("steps") or []:
+                if s.get("status") == "in_progress":
+                    s["status"] = "cancelled"
+            persisted["status"] = "cancelled"
+            persisted["error"] = "Cancelled by user."
+            persisted["summary"] = "Cancelled by user."
+            persisted["current_step"] = "Cancelled"
+            persisted["updated_at"] = utc_now()
+            self.db.save_task(persisted)
+            await self._emit_task(persisted, "Cancelled by user.", mascot_state="idle")
+            return True
         return False
 
     async def cancel_all(self) -> int:
-        ids = list(self._active.keys())
+        ids = set(self._active.keys())
+        for row in self.db.list_tasks(limit=80):
+            if row.get("status") == "in_progress" and row.get("id"):
+                ids.add(str(row["id"]))
         for tid in ids:
             await self.cancel_task(tid)
         return len(ids)
+
+    async def delete_task(self, task_id: str) -> bool:
+        await self.cancel_task(task_id)
+        deleted = self.db.delete_task(task_id)
+        if deleted:
+            await self.broadcast({"type": "task_deleted", "task_id": task_id})
+        return deleted
 
     async def clear_completed(self) -> int:
         removed = self.db.clear_completed_tasks()

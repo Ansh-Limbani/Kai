@@ -505,6 +505,9 @@ async def prepare_antigravity_prompt(
             "project": proj_info if proj_info.get("exists") else None,
             "prompt": prompt_text,
         }
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err_msg = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err_msg)
@@ -579,6 +582,9 @@ async def send_to_antigravity_controlled(
         result["task_id"] = tid
         result["prompt"] = final_prompt
         return result
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         err_msg = str(exc).strip() or type(exc).__name__
         await task_manager.fail_task(tid, err_msg)

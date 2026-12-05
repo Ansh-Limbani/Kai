@@ -523,6 +523,46 @@ class Database:
                 result.append(t)
             return result
 
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if not row:
+                return None
+            t = dict(row)
+            steps = conn.execute(
+                "SELECT id, step_index, label, status, detail FROM task_steps WHERE task_id = ? ORDER BY step_index ASC",
+                (task_id,),
+            ).fetchall()
+            t["steps"] = [dict(s) for s in steps]
+            return t
+
+    def delete_task(self, task_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            return int(cur.rowcount or 0) > 0
+
+    def reap_orphaned_tasks(self) -> int:
+        now = utc_now()
+        with self.connect() as conn:
+            stuck = conn.execute("SELECT id FROM tasks WHERE status = 'in_progress'").fetchall()
+            if not stuck:
+                return 0
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'cancelled',
+                    current_step = 'Interrupted (previous session)',
+                    error = COALESCE(NULLIF(error, ''), 'Interrupted when previous KAI session closed.'),
+                    updated_at = ?
+                WHERE status = 'in_progress'
+                """,
+                (now,),
+            )
+            conn.execute(
+                "UPDATE task_steps SET status = 'cancelled' WHERE status = 'in_progress'"
+            )
+            return len(stuck)
+
     def clear_completed_tasks(self) -> int:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM tasks WHERE status != 'in_progress'")

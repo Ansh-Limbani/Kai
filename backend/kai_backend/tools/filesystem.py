@@ -386,6 +386,9 @@ async def copy_path_verified(
             "verified_bytes": verified_bytes,
             "message": summary,
         }
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(tid, "Copy cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         await task_manager.fail_task(tid, str(exc))
         return {"ok": False, "task_id": tid, "error": str(exc)}
@@ -435,6 +438,9 @@ async def move_path_verified(
         summary = f"Moved {src} to {dst} and verified."
         await task_manager.complete_task(task["id"], summary, bubble_message="Move completed.")
         return {"ok": True, "task_id": task["id"], "destination": str(dst), "message": summary}
+    except asyncio.CancelledError:
+        await asyncio.shield(task_manager.fail_task(task["id"], "Move cancelled or timed out.", cancelled=True))
+        raise
     except Exception as exc:
         await task_manager.fail_task(task["id"], str(exc))
         return {"ok": False, "task_id": task["id"], "error": str(exc)}
