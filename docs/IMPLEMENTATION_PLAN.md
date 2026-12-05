@@ -29,7 +29,7 @@
 | Computer Control | `backend/kai_backend/tools/computer_control.py` | Native Win32 window control, screenshots (`mss`), UI Automation screen reading, UIA element click, `SendInput` typing/hotkeys, scrolling |
 | Filesystem Tools | `backend/kai_backend/tools/filesystem.py` | File/project search, verified recursive copy/move/rename, directory creation, Explorer folder open, no silent overwrite |
 | Application Launcher | `backend/kai_backend/tools/apps.py` | Start Menu `.lnk`, `Get-StartApps` AUMID resolution, Antigravity/VS Code/Chrome/Explorer/Notepad/Terminal launcher |
-| Antigravity Integration | `backend/kai_backend/tools/antigravity.py` | Project inspection (e.g., Needora), AI engineering prompt composition, review card, Antigravity UI Automation editor placement |
+| Antigravity Integration | `backend/kai_backend/tools/antigravity.py` | User-added project inspection, AI engineering prompt composition, review card, Antigravity UI Automation editor placement |
 | Task Manager | `backend/kai_backend/tasks.py` | Shared multi-step task state machine feeding both Main App Tool Activity Cards and Mascot Status Bubble via WebSocket |
 | Security & Permissions | `backend/kai_backend/security.py` | Permission profile enforcement, destructive command blocklist, confirmation gates, emergency stop, DPAPI secret vault |
 

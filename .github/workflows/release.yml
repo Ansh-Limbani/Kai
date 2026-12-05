@@ -1,0 +1,61 @@
+name: KAI Desktop Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows portable desktop download
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Build portable Python backend
+        shell: pwsh
+        run: |
+          python -m venv release/backend/.venv
+          release/backend/.venv/Scripts/python.exe -m pip install --upgrade pip
+          release/backend/.venv/Scripts/python.exe -m pip install ./backend
+          Copy-Item backend/kai_backend release/backend/kai_backend -Recurse -Force
+          Copy-Item README.md release/README.md -Force
+          Copy-Item LICENSE release/LICENSE -Force
+      - name: Build Tauri desktop shell
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - name: Assemble portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item src-tauri/target/release/kai-desktop.exe release/kai-desktop.exe -Force
+          if (Test-Path src-tauri/target/release/WebView2Loader.dll) {
+            Copy-Item src-tauri/target/release/WebView2Loader.dll release/WebView2Loader.dll -Force
+          }
+          $version = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'dev' }
+          Compress-Archive -Path release/* -DestinationPath "KAI-Desktop-Windows-$version.zip" -CompressionLevel Optimal
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: KAI-Desktop-Windows-*.zip

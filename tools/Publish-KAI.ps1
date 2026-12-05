@@ -4,6 +4,7 @@ $frontendDir = Join-Path $projectRoot 'frontend'
 $tauriManifest = Join-Path $projectRoot 'src-tauri\Cargo.toml'
 $targetRelease = Join-Path $projectRoot 'src-tauri\target\release'
 $release = Join-Path $projectRoot 'release'
+$bundleBackend = Join-Path $release 'backend'
 
 Write-Output 'Building KAI React frontend...'
 Push-Location $frontendDir
@@ -39,6 +40,19 @@ Get-ChildItem -Path $release -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -like 'Kai.*' -or $_.Name -like 'System.*' -or $_.Name -eq 'runtimes'
 } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
+# Keep the release portable: the Tauri shell looks for a sibling backend/.venv.
+# This lets a downloaded ZIP run without a checkout or a global Python install.
+if (Test-Path $bundleBackend) { Remove-Item -LiteralPath $bundleBackend -Recurse -Force }
+New-Item -ItemType Directory -Path $bundleBackend -Force | Out-Null
+Copy-Item -Path (Join-Path $projectRoot 'backend\kai_backend') -Destination $bundleBackend -Recurse -Force
+if (Test-Path (Join-Path $projectRoot 'backend\.venv')) {
+    Copy-Item -Path (Join-Path $projectRoot 'backend\.venv') -Destination $bundleBackend -Recurse -Force
+} else {
+    throw 'backend\.venv is required for a portable local release. Create it with: python -m venv backend\.venv; backend\.venv\Scripts\python -m pip install -e backend'
+}
+Copy-Item -Path (Join-Path $projectRoot 'README.md') -Destination $release -Force
+Copy-Item -Path (Join-Path $projectRoot 'LICENSE') -Destination $release -Force
+
 $copied = $false
 for ($attempt = 1; $attempt -le 12 -and -not $copied; $attempt++) {
     try {
@@ -54,6 +68,10 @@ $wv2 = Join-Path $targetRelease 'WebView2Loader.dll'
 if (Test-Path $wv2) {
     Copy-Item -Path $wv2 -Destination (Join-Path $release 'WebView2Loader.dll') -Force
 }
+
+$zipPath = Join-Path $projectRoot 'release\KAI-Desktop-Windows.zip'
+if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $existingRun = Get-ItemProperty -Path $runKey -Name 'KAI' -ErrorAction SilentlyContinue
@@ -74,3 +92,4 @@ $shortcut.Save()
 
 Start-Process -FilePath (Join-Path $release 'kai-desktop.exe') -ArgumentList '--background'
 Write-Output "KAI published and launched from $release\kai-desktop.exe"
+Write-Output "Portable download: $zipPath"

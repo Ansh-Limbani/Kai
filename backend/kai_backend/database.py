@@ -262,6 +262,12 @@ class Database:
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             return cur.rowcount > 0
 
+    def prune_auto_detected_projects(self) -> int:
+        """Remove legacy auto-seeded workspace projects so everyone manages their own folders cleanly."""
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM projects WHERE description = ?", ("Detected local workspace project",))
+            return int(cur.rowcount or 0)
+
     # --- Conversations & Messages ---
     def create_conversation(self, title: str = "New Chat", project_id: str | None = None) -> dict[str, Any]:
         now = utc_now()

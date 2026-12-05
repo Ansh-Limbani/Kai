@@ -65,7 +65,7 @@ def classify_specialty(task_text: str) -> str:
         return "comms_worker"
     if any(k in low for k in ("research ", "online", "web", "google ", "youtube", "github", "http://", "https://", "fetch ", "look up", "search the web", "search online", "latest ")):
         return "web_researcher"
-    if any(k in low for k in ("project", "grep", "code", "file", "folder", "directory", "scan ", "needora", "haxion", "bug", "repo", "edit ", "copy ", "move ", "rename ")):
+    if any(k in low for k in ("project", "grep", "code", "file", "folder", "directory", "scan ", "bug", "repo", "edit ", "copy ", "move ", "rename ")):
         return "code_researcher"
     if any(k in low for k in ("task", "workflow", "audit", "health", "timer", "remind", "system info", "cpu", "ram", "battery", "disk", "remember", "forget")):
         return "workflow_runner"

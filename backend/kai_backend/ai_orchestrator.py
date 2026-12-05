@@ -882,7 +882,7 @@ class AiOrchestrator:
                 "No API key is configured for "
                 f"**{settings.ai.provider}** yet. Open **Settings -> AI & Models** to add a key, "
                 "or ask me local Windows commands like `open Notepad`, `close Chrome`, `snap VS Code left`, "
-                "`take a screenshot`, `open folder Needora`, or `copy <source> to <destination>`."
+                "`take a screenshot`, `open folder Downloads`, or `copy <source> to <destination>`."
             )
             await self._emit_stream_delta(conversation_id, assistant_msg_id, msg)
             return msg, [], False

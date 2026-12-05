@@ -120,6 +120,10 @@ export class KaiApiClient {
     return this.request(`/api/projects/${id}`, { method: "DELETE" });
   }
 
+  pickFolder(): Promise<{ ok: boolean; cancelled?: boolean; path?: string; name?: string; error?: string }> {
+    return this.request("/api/system/pick-folder", { method: "POST" });
+  }
+
   listConversations(q = "", projectId?: string | null): Promise<ConversationItem[]> {
     const params = new URLSearchParams();
     if (q) params.set("q", q);

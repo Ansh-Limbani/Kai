@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import os
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -159,8 +160,8 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     expected_token = api_token if api_token is not None else os.environ.get("KAI_API_TOKEN", "")
     hub = WsHub()
     db = Database(data_dir=data_dir)
+    db.prune_auto_detected_projects()
     memory = MemoryManager(db)
-    memory.discover_common_projects()
 
     latest_companion: dict[str, Any] = {
         "state": "idle",
@@ -402,9 +403,51 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
 
     @app.post("/api/projects", dependencies=[Depends(require_auth)])
     async def create_project(payload: ProjectCreate) -> dict[str, Any]:
-        proj = db.create_project(payload.name, payload.root_path, payload.description)
+        name = payload.name.strip()
+        raw_path = payload.root_path.strip().strip('"')
+        if not name or not raw_path:
+            raise HTTPException(status_code=400, detail="Project name and folder path are required.")
+        folder = Path(raw_path).expanduser()
+        if not folder.exists() or not folder.is_dir():
+            raise HTTPException(status_code=400, detail="Choose an existing folder for this project.")
+        norm_path = str(folder.resolve())
+        proj = db.create_project(name, norm_path, payload.description)
         await broadcast_with_companion_cache({"type": "projects_updated", "projects": db.list_projects()})
         return proj
+
+    @app.post("/api/system/pick-folder", dependencies=[Depends(require_auth)])
+    async def pick_folder_dialog() -> dict[str, Any]:
+        """Open a native Windows folder chooser so users can attach any project directory."""
+
+        def _pick_sync() -> str:
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$owner = New-Object System.Windows.Forms.Form; "
+                "$owner.TopMost = $true; $owner.StartPosition = 'Manual'; $owner.Location = New-Object System.Drawing.Point(-32000, -32000); "
+                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$dlg.Description = 'Select a project folder for KAI'; "
+                "$dlg.ShowNewFolderButton = $true; "
+                "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }; "
+                "$owner.Dispose()"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                creationflags=creation_flags,
+            )
+            return (proc.stdout or "").strip()
+
+        try:
+            selected = await asyncio.to_thread(_pick_sync)
+        except Exception as exc:
+            return {"ok": False, "cancelled": False, "error": str(exc)}
+        if not selected:
+            return {"ok": False, "cancelled": True, "path": "", "name": ""}
+        p = Path(selected)
+        return {"ok": True, "cancelled": False, "path": str(p), "name": p.name or str(p)}
 
     @app.delete("/api/projects/{project_id}", dependencies=[Depends(require_auth)])
     async def delete_project(project_id: str) -> dict[str, Any]:

@@ -56,7 +56,7 @@ export const MemoryPanel: React.FC<{
           <input
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="Memory key (e.g. Primary editor, Needora stack)"
+            placeholder="Memory key (e.g. Primary editor, App stack)"
             className="px-3 py-2 rounded-lg bg-black/30 border border-white/10 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
           />
           <select

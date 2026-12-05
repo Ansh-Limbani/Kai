@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  FolderOpen,
   FolderPlus,
   Heart,
   Image as ImageIcon,
@@ -135,6 +136,8 @@ export const MainApp: React.FC = () => {
   const [addingProject, setAddingProject] = useState(false);
   const [newProjName, setNewProjName] = useState("");
   const [newProjPath, setNewProjPath] = useState("");
+  const [projError, setProjError] = useState("");
+  const [pickingFolder, setPickingFolder] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [liveProviderModels, setLiveProviderModels] = useState<string[]>([]);
 
@@ -267,6 +270,8 @@ export const MainApp: React.FC = () => {
       } else if (t === "task_deleted") {
         const delId = String(ev.task_id || "");
         setTasks((prev) => prev.filter((x) => x.id !== delId));
+      } else if (t === "projects_updated") {
+        setProjects(Array.isArray(ev.projects) ? (ev.projects as ProjectItem[]) : []);
       } else if (t === "confirmation_required") {
         const c = ev.confirmation as ConfirmationRequest;
         setPendingConfirmations((prev) => [...prev.filter((x) => x.id !== c.id), c]);
@@ -496,44 +501,109 @@ export const MainApp: React.FC = () => {
                 <Layers className="w-3 h-3 text-amber-400" /> Projects
               </span>
               <button
-                onClick={() => setAddingProject((v) => !v)}
-                className="p-0.5 rounded hover:bg-white/10 text-slate-300"
-                title="Add project"
+                onClick={() => {
+                  setProjError("");
+                  setAddingProject((v) => !v);
+                }}
+                className="px-1.5 py-0.5 rounded hover:bg-white/10 text-amber-300 flex items-center gap-1 text-[10px] font-medium normal-case tracking-normal"
+                title="Add project folder"
               >
-                <FolderPlus className="w-3.5 h-3.5" />
+                <FolderPlus className="w-3 h-3" /> Add
               </button>
             </div>
 
             {addingProject && (
-              <div className="p-2 mb-2 rounded-lg bg-black/35 border border-white/10 space-y-1.5 text-xs">
+              <div className="p-2 mb-2 rounded-lg bg-black/40 border border-white/12 space-y-1.5 text-xs">
+                <div className="flex items-center gap-1">
+                  <input
+                    value={newProjPath}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewProjPath(val);
+                      setProjError("");
+                      if (!newProjName.trim() && val.trim()) {
+                        const base = val.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+                        if (base) setNewProjName(base);
+                      }
+                    }}
+                    placeholder="Folder path (e.g. C:\Projects\MyApp)"
+                    className="flex-1 min-w-0 px-2 py-1 rounded bg-white/5 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
+                  />
+                  <button
+                    type="button"
+                    disabled={pickingFolder}
+                    onClick={async () => {
+                      setPickingFolder(true);
+                      setProjError("");
+                      try {
+                        const res = await kaiApi.pickFolder();
+                        if (res.ok && res.path) {
+                          setNewProjPath(res.path);
+                          if (!newProjName.trim() && res.name) {
+                            setNewProjName(res.name);
+                          }
+                        } else if (res.error) {
+                          setProjError(res.error);
+                        }
+                      } catch (err) {
+                        setProjError(String(err));
+                      } finally {
+                        setPickingFolder(false);
+                      }
+                    }}
+                    title="Browse for folder"
+                    className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-slate-200 text-[10.5px] shrink-0 flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <FolderOpen className="w-3 h-3 text-amber-300" />
+                    {pickingFolder ? "..." : "Browse"}
+                  </button>
+                </div>
                 <input
                   value={newProjName}
-                  onChange={(e) => setNewProjName(e.target.value)}
-                  placeholder="Project name (e.g. Needora)"
-                  className="w-full px-2 py-1 rounded bg-white/5 border border-white/10 text-[11px]"
+                  onChange={(e) => {
+                    setNewProjName(e.target.value);
+                    setProjError("");
+                  }}
+                  placeholder="Project name (e.g. MyApp)"
+                  className="w-full px-2 py-1 rounded bg-white/5 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
                 />
-                <input
-                  value={newProjPath}
-                  onChange={(e) => setNewProjPath(e.target.value)}
-                  placeholder="Root path (e.g. D:\projects\Needora)"
-                  className="w-full px-2 py-1 rounded bg-white/5 border border-white/10 text-[11px]"
-                />
-                <div className="flex justify-end gap-1">
-                  <button onClick={() => setAddingProject(false)} className="px-2 py-0.5 text-[10px] text-slate-400">
+                {projError && <div className="text-[10px] text-rose-300 leading-snug">{projError}</div>}
+                <div className="flex justify-end gap-1 pt-0.5">
+                  <button
+                    onClick={() => {
+                      setAddingProject(false);
+                      setProjError("");
+                    }}
+                    className="px-2 py-0.5 text-[10.5px] text-slate-400 hover:text-slate-200"
+                  >
                     Cancel
                   </button>
                   <button
                     onClick={async () => {
-                      if (!newProjName.trim() || !newProjPath.trim()) return;
-                      const p = await kaiApi.createProject(newProjName.trim(), newProjPath.trim());
-                      setProjects((prev) => [p, ...prev]);
-                      setNewProjName("");
-                      setNewProjPath("");
-                      setAddingProject(false);
+                      const folder = newProjPath.trim();
+                      const derivedName =
+                        newProjName.trim() ||
+                        folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+                        "";
+                      if (!folder || !derivedName) {
+                        setProjError("Choose or enter a folder path.");
+                        return;
+                      }
+                      try {
+                        const p = await kaiApi.createProject(derivedName, folder);
+                        setProjects((prev) => [p, ...prev.filter((x) => x.id !== p.id)]);
+                        setSelectedProjectId(p.id);
+                        setNewProjName("");
+                        setNewProjPath("");
+                        setProjError("");
+                        setAddingProject(false);
+                      } catch (err) {
+                        setProjError(String(err));
+                      }
                     }}
-                    className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold text-[10px]"
+                    className="px-2.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[10.5px]"
                   >
-                    Add
+                    Save
                   </button>
                 </div>
               </div>
@@ -548,19 +618,37 @@ export const MainApp: React.FC = () => {
               >
                 All Conversations
               </button>
+              {projects.length === 0 && !addingProject && (
+                <div className="px-2.5 py-1 text-[10.5px] text-slate-500 leading-snug">
+                  No projects yet &mdash; click <span className="text-amber-300/90 font-medium">+ Add</span> to attach a folder.
+                </div>
+              )}
               {projects.map((p) => (
-                <button
+                <div
                   key={p.id}
                   onClick={() => setSelectedProjectId(p.id)}
                   title={p.root_path}
-                  className={`w-full text-left px-2.5 py-1 rounded-lg text-xs flex items-center justify-between transition ${
+                  className={`group w-full text-left px-2.5 py-1 rounded-lg text-xs flex items-center justify-between gap-1 cursor-pointer transition ${
                     selectedProjectId === p.id
                       ? "bg-amber-500/18 text-amber-200 border border-amber-400/25"
                       : "text-slate-300 hover:bg-white/5"
                   }`}
                 >
                   <span className="truncate">{p.name}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      await kaiApi.deleteProject(p.id);
+                      setProjects((prev) => prev.filter((x) => x.id !== p.id));
+                      if (selectedProjectId === p.id) setSelectedProjectId(null);
+                    }}
+                    title="Remove project from KAI"
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 shrink-0 transition"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
               ))}
             </div>
           </div>
