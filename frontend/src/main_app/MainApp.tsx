@@ -4,6 +4,7 @@ import {
   AudioLines,
   Bot,
   Brain,
+  Code2,
   Check,
   Eye,
   EyeOff,
@@ -15,6 +16,7 @@ import {
   Laugh,
   Layers,
   MessageSquarePlus,
+  MonitorCheck,
   Mic,
   MicOff,
   Music,
@@ -67,6 +69,37 @@ import { SettingsPanel } from "./SettingsPanel";
 import { TaskActivityCard } from "./TaskActivityCard";
 
 type NavView = "chat" | "memory" | "tasks" | "settings";
+
+const HOME_SUGGESTIONS = [
+  {
+    title: "Get things done across apps",
+    description: "Open Chrome, find the latest AI news, and summarize the top three stories.",
+    prompt: "Open Chrome, find the latest AI news, and summarize the top three stories.",
+    icon: MonitorCheck,
+    tone: "amber",
+  },
+  {
+    title: "Build something with me",
+    description: "Write a small Python script, explain it simply, and open it in my editor.",
+    prompt: "Write a small Python script that renames files in a folder, explain it simply, and open it in my editor.",
+    icon: Code2,
+    tone: "cyan",
+  },
+  {
+    title: "Work in my language",
+    description: "Ask in Gujarati, Hindi, English, or a mix of all three.",
+    prompt: "મને આજે કરવાના ત્રણ કામ ગોઠવીને એક સરળ checklist બનાવો.",
+    icon: MessageSquarePlus,
+    tone: "emerald",
+  },
+  {
+    title: "Understand my screen",
+    description: "Show KAI what is open and get help fixing the next step.",
+    prompt: "Inspect what is currently visible on my screen and tell me the next three steps to fix it.",
+    icon: Eye,
+    tone: "violet",
+  },
+] as const;
 
 const ImagePreview: React.FC<{ path: string; name: string }> = ({ path, name }) => {
   const [src, setSrc] = useState("");
@@ -1025,22 +1058,24 @@ export const MainApp: React.FC = () => {
                     onMouseLeave={() => setHeroPointer(null)}
                     className="py-2 flex flex-col items-center text-center space-y-3 kai-animate-in"
                   >
-                    {/* Telemetry Badges */}
-                    <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10.5px]">
-                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300 font-medium">
-                        Cloud-Only Flash · Zero Laptop Heat ❄️
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/12 border border-cyan-400/30 text-cyan-200 font-medium">
-                        Parallel Sub-Workers Ready ⚡
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/30 text-amber-200 font-medium">
-                        EN · ગુજરાતી · हिन्दी · 279k Lexicon
-                      </span>
-                    </div>
+                    <div className="w-full max-w-2xl rounded-[26px] border border-white/10 bg-[linear-gradient(135deg,rgba(245,158,11,0.10),rgba(17,20,29,0.92)_42%,rgba(34,211,238,0.06))] px-5 py-4 sm:px-7 sm:py-5 shadow-[0_24px_70px_rgba(0,0,0,0.28)]">
+                      <div className="flex flex-wrap items-center justify-center gap-2 text-[10px] uppercase tracking-[0.16em] text-slate-400">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-emerald-200">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_10px_rgba(110,231,183,0.8)]" /> Ready to help
+                        </span>
+                        <span className="rounded-full border border-white/10 bg-black/15 px-2.5 py-1">
+                          {settings?.ai.provider || "Cloud AI"} {configuredProviders.length > 0 ? "· connected" : "· add a key in Settings"}
+                        </span>
+                        {projects.length > 0 && (
+                          <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-amber-200">
+                            {projects.length} project{projects.length === 1 ? "" : "s"} attached
+                          </span>
+                        )}
+                      </div>
 
-                    {/* Interactive Playable Hero Stage */}
-                    <div className="relative flex flex-col items-center">
-                      <div className="relative px-6 py-2.5 rounded-3xl bg-[#11141d]/90 border border-white/10 shadow-[0_18px_48px_rgba(0,0,0,0.55)] backdrop-blur-md">
+                      {/* Interactive Playable Hero Stage */}
+                      <div className="relative mt-4 flex flex-col items-center">
+                        <div className="relative rounded-3xl border border-white/10 bg-[#11141d]/90 px-7 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.55)] backdrop-blur-md">
                         <div className="pointer-events-none absolute inset-0 rounded-3xl bg-[radial-gradient(circle_at_50%_40%,rgba(245,158,11,0.16),transparent_65%)]" />
                         <KaiMascotCanvas
                           state={companion.state}
@@ -1053,7 +1088,7 @@ export const MainApp: React.FC = () => {
                           onInteract={(kind) => playWithHero(kind)}
                           className="relative z-10 kai-float"
                         />
-                      </div>
+                        </div>
 
                       {/* Speech / Quip Pill */}
                       <div className="mt-2 px-3.5 py-1 rounded-full bg-[#151926] border border-amber-400/25 text-[11.5px] text-amber-100 shadow-lg max-w-md transition-all">
@@ -1061,7 +1096,7 @@ export const MainApp: React.FC = () => {
                       </div>
 
                       {/* Playable Interaction Dock */}
-                      <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                         <button
                           onClick={() => playWithHero("boop")}
                           className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
@@ -1086,32 +1121,54 @@ export const MainApp: React.FC = () => {
                         >
                           <Laugh className="w-3 h-3 text-emerald-300" /> Joke
                         </button>
+                        </div>
                       </div>
-                    </div>
 
-                    <div>
-                      <h1 className="text-xl font-bold tracking-tight text-white">Hi, I'm KAI</h1>
-                      <p className="text-xs text-slate-400 mt-0.5 max-w-lg">
-                        Poke me when I'm bored, or give me 2–3 commands at once in{" "}
-                        <span className="text-amber-300 font-medium">English, ગુજરાતી, or हिन्दी</span> — I'll split them across flash sub-workers!
-                      </p>
-                    </div>
+                      <div className="mt-4 text-center">
+                        <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white sm:text-[28px]">What should we get done?</h1>
+                        <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-400 sm:text-sm">
+                          Ask naturally. KAI can plan multi-step work, operate Windows, and explain what it is doing in{" "}
+                          <span className="font-medium text-amber-200">English, ગુજરાતી, or हिन्दी</span>.
+                        </p>
+                      </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-2xl text-left">
-                      {[
-                        "Open WhatsApp and message mom hi, or open Chrome & Discord.",
-                        "ચેટજીપીટી ને પૂછી ને Python script લખાવ અને Antigravity માં મોકલ.",
-                        "दो-तीन काम एक साथ: Chrome खोलो, YouTube चलाओ और AI news ढूँढो।",
-                        "Inspect what is currently visible on my screen and help me fix it.",
-                      ].map((suggestion) => (
-                        <button
-                          key={suggestion}
-                          onClick={() => void handleSend(suggestion)}
-                          className="p-3 rounded-xl bg-[#11141d]/90 hover:bg-[#171b26] border border-white/10 hover:border-amber-400/40 text-xs text-slate-200 transition leading-relaxed"
-                        >
-                          {suggestion}
-                        </button>
-                      ))}
+                      <div className="mt-5 flex items-center gap-3 text-[10px] uppercase tracking-[0.18em] text-slate-500">
+                        <span className="h-px flex-1 bg-white/10" />
+                        <span>Try a starting point</span>
+                        <span className="h-px flex-1 bg-white/10" />
+                      </div>
+
+                      <div className="mt-3 grid w-full grid-cols-1 gap-2 text-left sm:grid-cols-2">
+                        {HOME_SUGGESTIONS.map((suggestion) => {
+                          const Icon = suggestion.icon;
+                          const tone =
+                            suggestion.tone === "amber"
+                              ? "text-amber-300 bg-amber-400/10 border-amber-300/20 group-hover:border-amber-300/50"
+                              : suggestion.tone === "cyan"
+                                ? "text-cyan-300 bg-cyan-400/10 border-cyan-300/20 group-hover:border-cyan-300/50"
+                                : suggestion.tone === "emerald"
+                                  ? "text-emerald-300 bg-emerald-400/10 border-emerald-300/20 group-hover:border-emerald-300/50"
+                                  : "text-violet-300 bg-violet-400/10 border-violet-300/20 group-hover:border-violet-300/50";
+                          return (
+                            <button
+                              key={suggestion.title}
+                              onClick={() => void handleSend(suggestion.prompt)}
+                              className={"group flex min-h-[86px] items-start gap-3 rounded-2xl border border-white/10 bg-[#0e1119]/75 p-3 text-left transition hover:-translate-y-0.5 hover:bg-white/[0.07] hover:shadow-[0_10px_28px_rgba(0,0,0,0.22)]"}
+                            >
+                              <span className={"mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border " + tone}>
+                                <Icon className="h-4 w-4" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="flex items-center gap-1 text-xs font-semibold text-slate-100">
+                                  {suggestion.title}
+                                  <span className="text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-slate-300">↗</span>
+                                </span>
+                                <span className="mt-1 block text-[11px] leading-relaxed text-slate-400">{suggestion.description}</span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 ) : (

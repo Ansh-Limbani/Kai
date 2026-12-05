@@ -32,6 +32,10 @@ src-tauri/gen/
 *.db-wal
 *.db-shm
 .env
+.env.*
+!.env.example
+*.pem
+*.key
 settings.bin
 
 # Cloud training exports & local model caches
