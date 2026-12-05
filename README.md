@@ -8,6 +8,25 @@ For the easiest install, open the [latest GitHub release](https://github.com/Ans
 
 The ZIP is portable. It includes the desktop shell and its Python backend, so you do not need to clone the repository or install Python. Windows WebView2 is required; it is already included with current Windows 10/11 systems.
 
+<p align="center">
+  <img src="docs/screenshots/kai-home-studio.png" alt="KAI Desktop home screen with multilingual suggestions and project workspace" width="920" />
+</p>
+
+<p align="center">
+  <strong>One calm workspace for chat, Windows actions, projects, and voice.</strong><br />
+  <a href="https://github.com/Ansh-Limbani/Kai/releases/latest">Download the desktop app</a> ·
+  <a href="https://github.com/Ansh-Limbani/Kai">Star KAI on GitHub</a>
+</p>
+
+<table>
+  <tr>
+    <td width="25%" align="center"><strong>⚡ Parallel work</strong><br /><sub>Split multi-step requests into focused workers.</sub></td>
+    <td width="25%" align="center"><strong>🌐 Multilingual</strong><br /><sub>English, Gujarati, Hindi, and code-switching.</sub></td>
+    <td width="25%" align="center"><strong>🖥 Windows-native</strong><br /><sub>Use apps, inspect screens, and automate safely.</sub></td>
+    <td width="25%" align="center"><strong>🔒 Private by default</strong><br /><sub>API keys stay encrypted on your computer.</sub></td>
+  </tr>
+</table>
+
 ## What is included
 
 - Studio chat with English, Gujarati, Hindi, Gujlish, and Hinglish support
