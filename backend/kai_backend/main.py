@@ -17,7 +17,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .ai_orchestrator import AiOrchestrator
 from .config import PROVIDER_CATALOG, KaiFullSettings, get_app_data_dir
@@ -26,6 +26,8 @@ from .memory import MemoryManager
 from .security import SecurityGate
 from .tasks import TaskManager
 from .voice.engine import VoiceEngine
+
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 class WsHub:
@@ -126,12 +128,41 @@ class TrainGenerateRequest(BaseModel):
 
 
 class ExportFinetuneRequest(BaseModel):
-    format: str = "chatml_colab"
+    format: str = "all"
+
+
+class ImportIntentModelRequest(BaseModel):
+    model_type: str = "gujarati_inltk_distilled_linear"
+    source_repo: str = "https://github.com/goru001/nlp-for-gujarati"
+    labels: list[str] = []
+    validation_accuracy: float = 0.0
+    weights: dict[str, dict[str, float]]
+    biases: dict[str, float] = {}
+
+
+class TrainLocalGujaratiRequest(BaseModel):
+    epochs: int = Field(default=24, ge=1, le=200)
+    lr: float = Field(default=0.25, gt=0.0, le=5.0)
+    l2: float = Field(default=1e-3, ge=0.0, le=1.0)
+
+
+class TrainBrowserCorpusRequest(BaseModel):
+    include_github: bool = True
+    include_wikipedia: bool = True
+    include_lexicon: bool = True
+    open_browser: bool = False
+    browser_url: str = ""
 
 
 class CompanionStatusPayload(BaseModel):
     state: str
     message: str = ""
+
+
+class VoiceTestSpeakRequest(BaseModel):
+    text: str = "નમસ્તે! હું કાય છું, ગુજરાતીમાં મદદ કરવા તૈયાર છું."
+    voice: str = ""
+    lang_hint: str = "gu"
 
 
 def _sync_windows_startup(enabled: bool) -> None:
@@ -182,7 +213,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         v = voice_holder.get("voice")
         cfg = db.get_settings().voice
         if v and cfg.tts_enabled and not cfg.tts_muted:
-            await v.speak(msg)
+            await v.speak(msg, lang_hint=cfg.stt_language if cfg.stt_language in ("gu", "hi") else "")
 
     tasks = TaskManager(db, broadcast_with_companion_cache, notifier=notify_reminder)
     security = SecurityGate(db, broadcast_with_companion_cache)
@@ -254,17 +285,27 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     async def lifespan(_: FastAPI):
         loop = asyncio.get_running_loop()
         voice.bind_loop(loop)
-        # Only start microphone automatically on boot if user explicitly opted in previously
-        if db.get_settings().voice.background_listening:
+        # Never auto-enable Hey KAI / background mic on startup unless user explicitly enabled auto_start_wake_word
+        cur_settings = db.get_settings()
+        if cur_settings.voice.auto_start_wake_word and cur_settings.voice.background_listening:
             await voice.start_background_listening()
+        elif cur_settings.voice.background_listening:
+            cur_settings.voice.background_listening = False
+            db.save_settings(cur_settings)
         yield
-        await voice.stop_background_listening()
+        await voice.stop_background_listening(persist=False)
         voice.stop_speaking()
 
-    app = FastAPI(title="KAI Backend", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="KAI Backend", version="1.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=[
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -279,7 +320,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "version": "1.0.0"}
+        return {"ok": True, "version": "1.1.0"}
 
     @app.get("/api/state", dependencies=[Depends(require_auth)])
     def get_bootstrap_state() -> dict[str, Any]:
@@ -338,7 +379,11 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         api_key = db.get_api_key(provider)
         headers: dict[str, str] = {}
         if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+            if provider == "Anthropic":
+                headers["x-api-key"] = api_key
+                headers["anthropic-version"] = "2023-06-01"
+            else:
+                headers["Authorization"] = f"Bearer {api_key}"
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(f"{base}/models", headers=headers)
@@ -522,13 +567,30 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
 
     # --- Attachments & Safe Local File Preview ---
     @app.post("/api/attachments/upload", dependencies=[Depends(require_auth)])
-    async def upload_attachment(file: UploadFile = File(...)) -> dict[str, Any]:
+    async def upload_attachment(
+        file: UploadFile = File(...),
+        content_length: int | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if content_length is not None and content_length > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(status_code=413, detail="Attachment is too large. The limit is 25 MB.")
         att_dir = db.data_dir / "attachments"
         att_dir.mkdir(parents=True, exist_ok=True)
         safe_name = Path(file.filename or "attachment").name
         dest = att_dir / f"{uuid.uuid4().hex[:8]}-{safe_name}"
-        with dest.open("wb") as fh:
-            shutil.copyfileobj(file.file, fh)
+        total = 0
+        try:
+            with dest.open("wb") as fh:
+                while chunk := await file.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_ATTACHMENT_BYTES:
+                        raise HTTPException(status_code=413, detail="Attachment is too large. The limit is 25 MB.")
+                    fh.write(chunk)
+        except HTTPException:
+            dest.unlink(missing_ok=True)
+            raise
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
         ctype = file.content_type or ""
         is_image = ctype.startswith("image/") or dest.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
         return {
@@ -537,7 +599,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
             "path": str(dest),
             "mime": ctype or "application/octet-stream",
             "kind": "image" if is_image else "file",
-            "size": dest.stat().st_size,
+            "size": total,
         }
 
     @app.get("/api/files", dependencies=[Depends(require_auth)])
@@ -585,7 +647,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     @app.get("/api/training/stats", dependencies=[Depends(require_auth)])
     def get_training_stats() -> dict[str, Any]:
         stats = db.get_training_stats()
-        return {"ok": True, **stats}
+        return {"ok": True, **stats, "gujarati_intent_model": orch.trainer.get_intent_model_status()}
 
     @app.get("/api/training/examples", dependencies=[Depends(require_auth)])
     def list_training_examples(language: str = "", q: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -615,8 +677,36 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         )
 
     @app.post("/api/training/export", dependencies=[Depends(require_auth)])
-    async def export_training_api(_payload: ExportFinetuneRequest | None = None) -> dict[str, Any]:
-        return orch.trainer.export_finetune_bundle()
+    async def export_training_api(payload: ExportFinetuneRequest | None = None) -> dict[str, Any]:
+        fmt = payload.format if payload else "all"
+        return orch.trainer.export_finetune_bundle(export_format=fmt)
+
+    @app.post("/api/training/import-intent-model", dependencies=[Depends(require_auth)])
+    async def import_intent_model_api(payload: ImportIntentModelRequest) -> dict[str, Any]:
+        return orch.trainer.import_gujarati_intent_model(payload.model_dump())
+
+    @app.post("/api/training/train-gujarati-local", dependencies=[Depends(require_auth)])
+    async def train_gujarati_local_api(payload: TrainLocalGujaratiRequest | None = None) -> dict[str, Any]:
+        req = payload or TrainLocalGujaratiRequest()
+        res = orch.trainer.train_local_gujarati_classifier(
+            epochs=req.epochs,
+            lr=req.lr,
+            l2=req.l2,
+        )
+        return {**res, "gujarati_intent_model": orch.trainer.get_intent_model_status()}
+
+    @app.post("/api/training/train-browser", dependencies=[Depends(require_auth)])
+    async def train_browser_corpus_api(payload: TrainBrowserCorpusRequest | None = None) -> dict[str, Any]:
+        req = payload or TrainBrowserCorpusRequest()
+        res = await orch.trainer.train_from_browser_corpus(
+            include_github=req.include_github,
+            include_wikipedia=req.include_wikipedia,
+            include_lexicon=req.include_lexicon,
+            open_browser=req.open_browser,
+            browser_url=req.browser_url,
+            lexicon=orch.lexicon,
+        )
+        return {**res, "gujarati_intent_model": orch.trainer.get_intent_model_status()}
 
     @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_auth)])
     async def cancel_task(task_id: str) -> dict[str, Any]:
@@ -718,6 +808,26 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         voice.stop_speaking()
         await broadcast_with_companion_cache({"type": "voice_status", "status": voice.get_status()})
         return {"ok": True}
+
+    @app.post("/api/voice/test-speak", dependencies=[Depends(require_auth)])
+    async def voice_test_speak(payload: VoiceTestSpeakRequest | None = None) -> dict[str, Any]:
+        req = payload or VoiceTestSpeakRequest()
+        s = db.get_settings()
+        if req.voice.strip():
+            if req.voice.startswith("gu-IN-"):
+                s.voice.gujarati_tts_voice = req.voice.strip()
+            else:
+                s.voice.tts_voice = req.voice.strip()
+        was_muted = s.voice.tts_muted
+        if was_muted:
+            s.voice.tts_muted = False
+        s.voice.tts_enabled = True
+        db.save_settings(s)
+        await broadcast_with_companion_cache(
+            {"type": "settings_updated", "settings": s.model_dump(), "configured_providers": db.list_configured_providers()}
+        )
+        await voice.speak(req.text, lang_hint=req.lang_hint)
+        return {"ok": True, "text": req.text, "status": voice.get_status()}
 
     @app.post("/api/voice/mute", dependencies=[Depends(require_auth)])
     async def voice_toggle_mute(muted: bool | None = None) -> dict[str, Any]:

@@ -4,6 +4,8 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 import difflib
+import hashlib
+import inspect
 import json
 import re
 import time
@@ -159,11 +161,13 @@ class AiOrchestrator:
         project_id: str | None = None,
     ) -> dict[str, Any]:
         async def _fast(g: str) -> tuple[str, list[dict[str, Any]]] | None:
+            g_lang = normalize_multilingual_command(g)["language"]
             return await self._try_local_fast_path(
                 g,
                 conversation_id=conversation_id or "subworker",
                 project_id=project_id,
                 has_llm_key=True,
+                user_lang=g_lang,
             )
 
         res = await run_parallel_subworkers(
@@ -407,6 +411,7 @@ class AiOrchestrator:
         return "; ".join(hints[:6])
 
     _VISION_CANDIDATE_MODELS: dict[str, str] = {
+        "Anthropic": "claude-sonnet-4-6",
         "Groq": "meta-llama/llama-4-scout-17b-16e-instruct",
         "Gemini": "gemini-2.5-flash",
         "OpenAI": "gpt-4o-mini",
@@ -448,6 +453,7 @@ class AiOrchestrator:
         # Priority order balancing Indic fluency and high free-tier rate-limit headroom
         indic_order: tuple[tuple[str, str], ...] = (
             ("Gemini", "gemini-2.5-flash"),
+            ("Anthropic", "claude-sonnet-4-6"),
             ("Groq", "qwen/qwen3.8-27b"),
             ("Groq", "openai/gpt-oss-120b"),
             ("OpenRouter", "google/gemma-4-31b-it:free"),
@@ -463,13 +469,14 @@ class AiOrchestrator:
     def _pick_fallback_endpoint(self, settings: KaiFullSettings, tried_providers: set[str]) -> tuple[str, str, str, str] | None:
         # Also keep per-model fallback across Groq/NVIDIA tiers if primary rate-limits (HTTP 429)
         fallback_models = {
+            "Anthropic": "claude-haiku-4-5",
             "Groq": "openai/gpt-oss-120b",
             "NVIDIA": "google/gemma-3-12b-it",
             "OpenRouter": "google/gemma-4-31b-it:free",
             "Gemini": "gemini-2.5-flash",
             "OpenAI": "gpt-4o-mini",
         }
-        for prov in ("NVIDIA", "Groq", "OpenRouter", "Gemini", "OpenAI"):
+        for prov in ("Anthropic", "NVIDIA", "Groq", "OpenRouter", "Gemini", "OpenAI"):
             tag = f"{prov}:{fallback_models[prov]}"
             if prov in tried_providers and tag in tried_providers:
                 continue
@@ -602,7 +609,7 @@ class AiOrchestrator:
         if or_key:
             for m in ("google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free"):
                 candidates.append(("OpenRouter", f"{PROVIDER_CATALOG['OpenRouter']['base_url']}/chat/completions", m, or_key))
-        for prov in ("Groq", "Gemini", "NVIDIA"):
+        for prov in ("Groq", "Gemini", "NVIDIA", "Anthropic"):
             k = self.db.get_api_key(prov)
             info = PROVIDER_CATALOG.get(prov)
             if not (k and info and info.get("models")):
@@ -610,10 +617,12 @@ class AiOrchestrator:
             if prov == "Groq":
                 for m in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
                     candidates.append((prov, f"{info['base_url']}/chat/completions", m, k))
+            elif prov == "Anthropic":
+                candidates.append((prov, f"{info['base_url']}/chat/completions", "claude-haiku-4-5", k))
             else:
                 candidates.append((prov, f"{info['base_url']}/chat/completions", str(info["models"][0]), k))
         cur_prov = settings.ai.provider.strip()
-        if cur_prov and cur_prov not in ("Ollama", "OpenRouter", "Groq", "Gemini", "NVIDIA"):
+        if cur_prov and cur_prov not in ("Ollama", "OpenRouter", "Groq", "Gemini", "NVIDIA", "Anthropic"):
             url, model, key = self._resolve_provider_endpoint(settings)
             if key and not url.startswith(("http://127.0.0.1", "http://localhost")):
                 candidates.append((cur_prov, url, model, key))
@@ -779,9 +788,19 @@ class AiOrchestrator:
                 }
             )
             if speak_reply and not streamed_speech and self.tts_callback and final_text.strip():
-                spoken = self._speech_friendly_text(final_text)
+                voice_cfg = self.db.get_settings().voice
+                user_lang = normalize_multilingual_command(text)["language"]
+                if getattr(voice_cfg, "summarize_long_speech", True):
+                    spoken = await self._summarize_for_speech(
+                        user_text=text,
+                        reply_text=final_text,
+                        user_lang=user_lang,
+                        tool_records=tool_records,
+                    )
+                else:
+                    spoken = self._speech_friendly_text(final_text)
                 if spoken:
-                    await self.tts_callback(spoken)
+                    await self._invoke_tts_callback(spoken, lang_hint=user_lang)
             return saved or assistant_msg
         except asyncio.CancelledError:
             cancelled_text = "Request cancelled."
@@ -848,6 +867,7 @@ class AiOrchestrator:
             conversation_id=conversation_id,
             project_id=project_id,
             has_llm_key=has_llm_key,
+            user_lang=user_lang,
         )
         if fast is None and norm_cmd != user_text:
             fast = await self._try_local_fast_path(
@@ -855,6 +875,7 @@ class AiOrchestrator:
                 conversation_id=conversation_id,
                 project_id=project_id,
                 has_llm_key=has_llm_key,
+                user_lang=user_lang,
             )
         if fast is not None:
             reply, tool_records = fast
@@ -873,17 +894,31 @@ class AiOrchestrator:
                 project_id=project_id,
             )
             sw_recs = sw_res.get("tool_records") or []
-            reply = str(sw_res.get("message") or "Completed parallel tasks.")
+            raw_sw_msg = str(sw_res.get("message") or "Completed parallel tasks.")
+            reply = f"બધા કામ એકસાથે પૂર્ણ થઈ ગયા છે:\n{raw_sw_msg}" if (user_lang == "gu" and sw_res.get("ok")) else raw_sw_msg
             await self._emit_stream_delta(conversation_id, assistant_msg_id, reply)
             return reply, sw_recs, False
 
         if not has_llm_key:
-            msg = (
-                "No API key is configured for "
-                f"**{settings.ai.provider}** yet. Open **Settings -> AI & Models** to add a key, "
-                "or ask me local Windows commands like `open Notepad`, `close Chrome`, `snap VS Code left`, "
-                "`take a screenshot`, `open folder Downloads`, or `copy <source> to <destination>`."
-            )
+            if user_lang == "gu":
+                msg = (
+                    f"**{settings.ai.provider}** માટે હજુ સુધી API કી સેટ કરેલી નથી. "
+                    "**Settings -> AI & Models** માં જઈને કી ઉમેરો, અથવા તમે હમણાં જ આ લોકલ ગુજરાતી આદેશો આપી શકો છો: "
+                    "`ક્રોમ ખોલો`, `નોટપેડ બંધ કરો`, `સ્ક્રીનશોટ લો`, `વોલ્યુમ વધારી દે`, `ડાઉનલોડ્સ ફોલ્ડર ખોલી દે`, `બેટરી ચેક કરો`, `યાદ રાખ કે ...`."
+                )
+            elif user_lang == "gujlish":
+                msg = (
+                    f"**{settings.ai.provider}** mate API key set nathi. "
+                    "**Settings -> AI & Models** ma key add karo, athva aa local commands vapro: "
+                    "`chrome kholi de`, `notepad bandh kar`, `screenshot le`, `volume vadhar`, `downloads folder khol`."
+                )
+            else:
+                msg = (
+                    "No API key is configured for "
+                    f"**{settings.ai.provider}** yet. Open **Settings -> AI & Models** to add a key, "
+                    "or ask me local Windows commands like `open Notepad`, `close Chrome`, `snap VS Code left`, "
+                    "`take a screenshot`, `open folder Downloads`, or `copy <source> to <destination>`."
+                )
             await self._emit_stream_delta(conversation_id, assistant_msg_id, msg)
             return msg, [], False
 
@@ -897,7 +932,28 @@ class AiOrchestrator:
             fallback_user_text=user_text,
             voice_mode=voice_mode,
         )
-        pruned_tools = select_tools_for_query(f"{user_text} {norm_cmd}", include_subworkers=True)
+        gu_intent_preds = (
+            self.trainer.predict_gujarati_intent(user_text, top_k=3)
+            if user_lang in ("gu", "gujlish") and user_text.strip()
+            else []
+        )
+        pred_hints = " ".join(
+            p["tool_name"].replace("_", " ")
+            for p in gu_intent_preds
+            if p.get("confidence", 0.0) >= 0.30
+        )
+        pruned_tools = select_tools_for_query(f"{user_text} {norm_cmd} {pred_hints}".strip(), include_subworkers=True)
+        pruned_names = {t["function"]["name"] for t in pruned_tools}
+        extra_pred_names = {
+            p["tool_name"]
+            for p in gu_intent_preds
+            if p.get("confidence", 0.0) >= 0.30 and p["tool_name"] not in pruned_names
+        }
+        if extra_pred_names:
+            pruned_tools = [
+                *pruned_tools,
+                *[t for t in OPENAI_TOOLS_SCHEMA if t["function"]["name"] in extra_pred_names],
+            ]
         tool_records: list[dict[str, Any]] = []
         accumulated_text = ""
         did_stream_tts = False
@@ -911,6 +967,12 @@ class AiOrchestrator:
                 raise asyncio.CancelledError()
 
             try:
+                can_stream_tts = bool(
+                    speak_reply
+                    and self.tts_enqueue is not None
+                    and not tool_records
+                    and (voice_mode or not getattr(settings.voice, "summarize_long_speech", True))
+                )
                 content_chunk, tool_calls, step_streamed_tts = await self._call_llm_streaming(
                     url=url,
                     model=model,
@@ -920,9 +982,10 @@ class AiOrchestrator:
                     conversation_id=conversation_id,
                     assistant_msg_id=assistant_msg_id,
                     prefix_text=accumulated_text,
-                    speak_epoch=speech_epoch if (speak_reply and self.tts_enqueue is not None) else None,
+                    speak_epoch=speech_epoch if can_stream_tts else None,
                     allow_tools=True,
                     tools_schema=pruned_tools,
+                    max_stream_spoken_chars=220 if getattr(settings.voice, "summarize_long_speech", True) else 600,
                 )
             except (RuntimeError, httpx.HTTPError) as exc:
                 err_s = str(exc).lower()
@@ -934,6 +997,12 @@ class AiOrchestrator:
                     raise
                 url, model, api_key, fb_prov = fallback
                 tried_providers.add(fb_prov)
+                can_stream_tts = bool(
+                    speak_reply
+                    and self.tts_enqueue is not None
+                    and not tool_records
+                    and (voice_mode or not getattr(settings.voice, "summarize_long_speech", True))
+                )
                 content_chunk, tool_calls, step_streamed_tts = await self._call_llm_streaming(
                     url=url,
                     model=model,
@@ -943,9 +1012,10 @@ class AiOrchestrator:
                     conversation_id=conversation_id,
                     assistant_msg_id=assistant_msg_id,
                     prefix_text=accumulated_text,
-                    speak_epoch=speech_epoch if (speak_reply and self.tts_enqueue is not None) else None,
+                    speak_epoch=speech_epoch if can_stream_tts else None,
                     allow_tools=True,
                     tools_schema=pruned_tools,
+                    max_stream_spoken_chars=220 if getattr(settings.voice, "summarize_long_speech", True) else 600,
                 )
             did_stream_tts = did_stream_tts or step_streamed_tts
 
@@ -1097,6 +1167,7 @@ class AiOrchestrator:
                 return circuit_break_msg, tool_records, did_stream_tts
 
         # Final tool-free summary turn if all steps ended on tool calls
+        defer_tts_for_summary = bool(tool_records and getattr(settings.voice, "summarize_long_speech", True))
         final_chunk, _, final_tts = await self._call_llm_streaming(
             url=url,
             model=model,
@@ -1106,7 +1177,7 @@ class AiOrchestrator:
             conversation_id=conversation_id,
             assistant_msg_id=assistant_msg_id,
             prefix_text=accumulated_text,
-            speak_epoch=speech_epoch if (speak_reply and self.tts_enqueue is not None) else None,
+            speak_epoch=speech_epoch if (speak_reply and self.tts_enqueue is not None and not defer_tts_for_summary) else None,
             allow_tools=False,
         )
         did_stream_tts = did_stream_tts or final_tts
@@ -1187,6 +1258,11 @@ class AiOrchestrator:
         norm_ctx = normalize_multilingual_command(fallback_user_text)
         u_lang = norm_ctx["language"]
         similar_exs = self.trainer.retrieve_similar(f"{fallback_user_text} {norm_ctx['normalized']}", top_k=4) if fallback_user_text.strip() else []
+        gu_intent_preds = (
+            self.trainer.predict_gujarati_intent(fallback_user_text, top_k=2)
+            if u_lang in ("gu", "gujlish") and fallback_user_text.strip()
+            else []
+        )
         if ctx_parts or live_windows or nlu_hints:
             system_prompt += "\n[Live Situational Context]\n"
             if ctx_parts:
@@ -1204,10 +1280,11 @@ class AiOrchestrator:
                     "gujlish": "Gujlish (Gujarati-English mix) — understand Gujarati grammar/idioms & reply crisply",
                     "hinglish": "Hinglish (Hindi-English mix) — understand Hindi grammar/idioms & reply crisply",
                 }
+                clarify_lang = "natural Gujarati" if u_lang in ("gu", "gujlish") else "the user's language"
                 system_prompt += (
                     f"Detected language: {lang_labels.get(u_lang, u_lang)}. "
                     "Keep tool arguments exact (English app names like Chrome, WhatsApp, Discord, VS Code, ChatGPT, Antigravity). "
-                    "If spoken Gujarati/Hindi voice text looks phonetically unclear, ONLY act on clear intent; NEVER invent unmentioned project names or fake contacts — ask 1 short clarifying question in natural Gujarati.\n"
+                    f"If spoken Gujarati/Hindi voice text looks phonetically unclear, ONLY act on clear intent; NEVER invent unmentioned project names or fake contacts — ask 1 short clarifying question in {clarify_lang}.\n"
                 )
             if norm_ctx["normalized"] and norm_ctx["normalized"].lower() != fallback_user_text.strip().lower():
                 system_prompt += f"Normalized desktop intent: {norm_ctx['normalized']}\n"
@@ -1221,6 +1298,12 @@ class AiOrchestrator:
                     for e in similar_exs[:4]
                 )
                 system_prompt += f"Trained Indic examples: {ex_lines}\n"
+            if gu_intent_preds and gu_intent_preds[0]["confidence"] >= 0.30:
+                top_pred = gu_intent_preds[0]
+                system_prompt += (
+                    f"Gujarati intent classifier suggestion: {top_pred['tool_name']} "
+                    f"(confidence={top_pred['confidence']:.2f})\n"
+                )
         filtered = [m for m in history if m["id"] != exclude_message_id and m["role"] in ("user", "assistant")]
 
         payload: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1307,6 +1390,7 @@ class AiOrchestrator:
         speak_epoch: int | None = None,
         allow_tools: bool = True,
         tools_schema: list[dict[str, Any]] | None = None,
+        max_stream_spoken_chars: int = 600,
     ) -> tuple[str, list[dict[str, Any]], bool]:
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -1330,6 +1414,8 @@ class AiOrchestrator:
                 "temperature": temp,
                 "stream": True,
             }
+            if "anthropic.com" in url:
+                body["max_tokens"] = 4096
             if allow_reasoning_hint and "api.groq.com" in url and "gpt-oss" in model.lower():
                 body["reasoning_effort"] = "low"
             if include_tools:
@@ -1341,6 +1427,7 @@ class AiOrchestrator:
             speech_buf = ""
             in_think = False
             did_stream_tts = False
+            streamed_chars = 0
             last_emitted = None
 
             async with self._stream_post(url, headers, body) as resp:
@@ -1421,9 +1508,10 @@ class AiOrchestrator:
                                         break
                                     sentence = self._speech_friendly_text(m.group(1))
                                     speech_buf = speech_buf[m.end() :]
-                                    if sentence:
+                                    if sentence and streamed_chars < max_stream_spoken_chars:
                                         self.tts_enqueue(sentence, speak_epoch)
                                         did_stream_tts = True
+                                        streamed_chars += len(sentence) + 1
 
                     for tc_delta in delta.get("tool_calls") or []:
                         idx = int(tc_delta.get("index") or 0)
@@ -1442,7 +1530,7 @@ class AiOrchestrator:
                             entry["function"]["arguments"] += str(fn["arguments"])
 
             tool_calls = [tool_acc[k] for k in sorted(tool_acc.keys())]
-            if not tool_calls and speak_epoch is not None and self.tts_enqueue is not None and speech_buf.strip() and not in_think:
+            if not tool_calls and speak_epoch is not None and self.tts_enqueue is not None and speech_buf.strip() and not in_think and streamed_chars < max_stream_spoken_chars:
                 tail = self._speech_friendly_text(speech_buf)
                 if tail:
                     self.tts_enqueue(tail, speak_epoch)
@@ -1475,14 +1563,24 @@ class AiOrchestrator:
         conversation_id: str,
         project_id: str | None,
         has_llm_key: bool = True,
+        user_lang: str = "en",
     ) -> tuple[str, list[dict[str, Any]]] | None:
         cmd = self._strip_conversational_wrappers(text) or text.strip()
         low = cmd.lower().rstrip(".!?")
+        is_gu = user_lang == "gu"
 
         if low in ("hey", "hello", "hi", "yo", "hey kai", "hello kai", "hi kai", "hey jarvis", "let's go", "lets go", "are you there"):
-            return "Ready. Give me an order or multiple tasks at once.", []
+            return (localized_greeting_reply("gu") if is_gu else "Ready. Give me an order or multiple tasks at once."), []
 
         if low in ("help", "what can you do", "list workflows", "show workflows", "what workflows do you have"):
+            if is_gu:
+                return (
+                    "તૈયાર છું! હું **KAI** (ફ્લેશ + મલ્ટી-વર્કર એન્જિન) છું:\n"
+                    "- **સમાંતર સબ-વર્કર્સ**: એકસાથે ૨-૫ કામ આપો (`ક્રોમ ખોલ, બેટરી ચેક કર, અને ઓનલાઇન પાઈથન શોધ`)\n"
+                    "- **એપ કંટ્રોલ અને મેસેજિંગ**: વિન્ડોઝ એપ્સ ખોલો/બંધ કરો/ગોઠવો; **WhatsApp, Discord, Telegram, Slack, Teams** પર મેસેજ મોકલો\n"
+                    "- **વેબ રિસર્ચ, મેમરી અને કોડ**: ઓનલાઇન રિસર્ચ, `યાદ રાખ કે...`, `ડાઉનલોડ્સ ફોલ્ડર ખોલો`, **ChatGPT -> Antigravity** વર્કફ્લો",
+                    [],
+                )
             return (
                 "At your service. I'm **KAI** (Flash + Multi-Worker Engine):\n"
                 "- **Parallel Sub-Workers**: Give me 2-5 tasks in one sentence and I split & run them concurrently (`open Chrome, research FastAPI, and check CPU`)\n"
@@ -1495,6 +1593,8 @@ class AiOrchestrator:
         if low in ("system health audit", "run system health audit", "run health audit", "morning briefing"):
             res = await self.tools.execute("run_workflow", {"workflow_name": "system_health_audit"}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-wf-health", "name": "run_workflow", "arguments": {"workflow_name": "system_health_audit"}, "result": res}
+            if is_gu and res.get("ok"):
+                return f"સિસ્ટમ હેલ્થ ઓડિટ પૂર્ણ થયું: {res.get('message') or 'બધું બરાબર છે.'}", [rec]
             return str(res.get("message") or res.get("error") or "Health audit completed."), [rec]
 
         m_find_tasks = re.match(r"^(?:find|search)\s+(?:failed\s+|running\s+|completed\s+|all\s+)?tasks?(?:\s+(?:about|for|matching|named)\s+(.+))?$", low)
@@ -1506,9 +1606,10 @@ class AiOrchestrator:
             rec = {"id": "local-find-tasks", "name": "find_tasks", "arguments": args, "result": res}
             rows = res.get("tasks") or []
             if rows:
-                lines = [res.get("message") or f"Found {len(rows)} task(s):"] + [f"- **{t['title']}** [{t['status']}] ({t.get('progress', 0)}%)" for t in rows[:6]]
+                header = f"મળેલા ટાસ્ક ({len(rows)}):" if is_gu else (res.get("message") or f"Found {len(rows)} task(s):")
+                lines = [header] + [f"- **{t['title']}** [{t['status']}] ({t.get('progress', 0)}%)" for t in rows[:6]]
                 return "\n".join(lines), [rec]
-            return str(res.get("message") or "No matching tasks found."), [rec]
+            return ("કોઈ મેળ ખાતો ટાસ્ક મળ્યો નથી." if is_gu else str(res.get("message") or "No matching tasks found.")), [rec]
 
         m_wf = re.match(r"^(?:run\s+workflow|workflow)\s+([a-z0-9_\- ]+?)(?:\s+(?:on|for)\s+(.+))?$", low)
         if m_wf:
@@ -1517,6 +1618,8 @@ class AiOrchestrator:
             args = {"workflow_name": wname, "target": target, "query": target}
             res = await self.tools.execute("run_workflow", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-workflow", "name": "run_workflow", "arguments": args, "result": res}
+            if is_gu and res.get("ok"):
+                return f"વર્કફ્લો `{wname}` પૂર્ણ થયું: {res.get('message') or 'સફળ.'}", [rec]
             return str(res.get("message") or res.get("error") or "Workflow finished."), [rec]
 
         # Split-screen tiling (explicit pattern checked before compound_markers since it naturally uses "and")
@@ -1536,6 +1639,9 @@ class AiOrchestrator:
             res = await self.tools.execute("tile_windows", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-tile", "name": "tile_windows", "arguments": args, "result": res}
             if res.get("ok") or "cancelled" in str(res.get("error") or "").lower() or not has_llm_key:
+                if is_gu:
+                    reply = f"{left_w} અને {right_w} બાજુ બાજુ ગોઠવી દીધા છે." if res.get("ok") else f"{left_w} અને {right_w} ગોઠવી શકાયું નહીં: {res.get('error') or 'નિષ્ફળ.'}"
+                    return reply, [rec]
                 return str(res.get("message") or res.get("error") or "Tiling failed."), [rec]
             return None
 
@@ -1554,6 +1660,8 @@ class AiOrchestrator:
             args = {"label": label, "seconds": secs}
             res = await self.tools.execute("schedule_timer", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-timer", "name": "schedule_timer", "arguments": args, "result": res}
+            if is_gu and res.get("ok"):
+                return f"{label} માટે ટાઇમર લગાવી દીધું છે.", [rec]
             return str(res.get("message") or f"Timer set for {label}."), [rec]
 
         # Direct WhatsApp / Telegram / Slack / Teams messaging fast-path (Discord & ChatGPT remain full LLM workflows)
@@ -1599,9 +1707,17 @@ class AiOrchestrator:
                     norm_app = "Microsoft Teams"
                 else:
                     norm_app = msg_target_app.strip().title()
-                args = {"app_name": norm_app, "recipient": msg_recipient, "message": msg_body.strip().strip('"\'')}
+                clean_msg = msg_body.strip().strip('"\'')
+                args = {"app_name": norm_app, "recipient": msg_recipient, "message": clean_msg}
                 res = await self.tools.execute("send_app_message", args, conversation_id=conversation_id, project_id=project_id)
                 rec = {"id": "local-send-app-msg", "name": "send_app_message", "arguments": args, "result": res}
+                if is_gu:
+                    reply = (
+                        f"{norm_app} પર {msg_recipient} ને '{clean_msg}' મેસેજ મોકલી દીધો છે."
+                        if res.get("ok")
+                        else f"{norm_app} પર {msg_recipient} ને મેસેજ મોકલી શકાયો નહીં: {res.get('error') or 'નિષ્ફળ.'}"
+                    )
+                    return reply, [rec]
                 return str(res.get("message") or res.get("error") or f"Could not send {norm_app} message."), [rec]
 
         m_copy = re.match(r"^(?:copy|duplicate)\s+(.+?)\s+(?:from\s+\S+(?:\s+drive)?\s+)?(?:to|into)\s+(.+)$", cmd, re.IGNORECASE)
@@ -1620,14 +1736,20 @@ class AiOrchestrator:
         if low in ("take a screenshot", "take screenshot", "screenshot"):
             res = await self.tools.execute("capture_screenshot", {"target": "desktop"}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-shot", "name": "capture_screenshot", "arguments": {"target": "desktop"}, "result": res}
-            reply = f"{res['message']} Saved to `{res['path']}`." if res.get("ok") else res.get("error", "Screenshot failed.")
+            if is_gu:
+                reply = f"સ્ક્રીનશોટ લઈ લીધો છે (`{res['path']}`)." if res.get("ok") else f"સ્ક્રીનશોટ લઈ શકાયો નહીં: {res.get('error', '')}"
+            else:
+                reply = f"{res['message']} Saved to `{res['path']}`." if res.get("ok") else res.get("error", "Screenshot failed.")
             return reply, [rec]
 
         if re.match(r"^(?:read|get|show|what(?:'s| is)\s+in)\s+(?:my\s+|the\s+)?clipboard$", low):
             res = await self.tools.execute("get_clipboard", {}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-clip", "name": "get_clipboard", "arguments": {}, "result": res}
             clip_txt = str(res.get("text") or "").strip()
-            reply = f"Clipboard content:\n```\n{clip_txt[:1500]}\n```" if clip_txt else "Your clipboard is currently empty."
+            if is_gu:
+                reply = f"ક્લિપબોર્ડમાં આ લખાણ છે:\n```\n{clip_txt[:1500]}\n```" if clip_txt else "તમારું ક્લિપબોર્ડ હાલ ખાલી છે."
+            else:
+                reply = f"Clipboard content:\n```\n{clip_txt[:1500]}\n```" if clip_txt else "Your clipboard is currently empty."
             return reply, [rec]
 
         if re.match(
@@ -1637,12 +1759,13 @@ class AiOrchestrator:
             res = await self.tools.execute("get_system_info", {}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-sysinfo", "name": "get_system_info", "arguments": {}, "result": res}
             if not res.get("ok"):
-                return str(res.get("error") or "Could not inspect system stats."), [rec]
+                return str(res.get("error") or ("સિસ્ટમ માહિતી મળી શકી નહીં." if is_gu else "Could not inspect system stats.")), [rec]
             batt = res.get("battery")
             batt_str = ""
             if isinstance(batt, dict) and batt.get("percent") is not None:
                 ac_flag = batt.get("ac_plugged_in", batt.get("plugged_in"))
-                batt_str = f", Battery **{batt['percent']}%** ({'charging' if ac_flag else 'on battery'})"
+                batt_state = ("ચાર્જિંગ" if ac_flag else "બેટરી પર") if is_gu else ("charging" if ac_flag else "on battery")
+                batt_str = f", Battery **{batt['percent']}%** ({batt_state})"
             mem_info = res.get("memory") if isinstance(res.get("memory"), dict) else {}
             mem_pct = mem_info.get("load_percent", res.get("memory_percent", "?"))
             total_gb = mem_info.get("total_gb", res.get("memory_total_gb"))
@@ -1650,8 +1773,9 @@ class AiOrchestrator:
             used_gb = round(float(total_gb) - float(avail_gb), 1) if (total_gb is not None and avail_gb is not None) else res.get("memory_used_gb", "?")
             cores = res.get("cpu_logical_cores", "?")
             cpu_part = f"CPU **{res['cpu_percent']}%** ({cores} cores)" if res.get("cpu_percent") is not None else f"CPU **{cores} cores**"
+            prefix = "સિસ્ટમ માહિતી: " if is_gu else ""
             reply = (
-                f"{cpu_part}, "
+                f"{prefix}{cpu_part}, "
                 f"RAM **{mem_pct}%** ({used_gb}/{total_gb if total_gb is not None else '?'} GB){batt_str}."
             )
             return reply, [rec]
@@ -1663,7 +1787,10 @@ class AiOrchestrator:
             res = await self.tools.execute("list_running_apps", {}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-running", "name": "list_running_apps", "arguments": {}, "result": res}
             procs = [str(a.get("process") or "") for a in (res.get("apps") or [])[:12] if a.get("has_window")]
-            reply = ("Open apps: **" + "**, **".join(procs) + "**.") if procs else "No active user app windows are currently open."
+            if is_gu:
+                reply = ("હાલ ચાલુ એપ્સ: **" + "**, **".join(procs) + "**.") if procs else "હાલ કોઈ એપ વિન્ડો ખુલ્લી નથી."
+            else:
+                reply = ("Open apps: **" + "**, **".join(procs) + "**.") if procs else "No active user app windows are currently open."
             return reply, [rec]
 
         media_aliases = {
@@ -1691,6 +1818,17 @@ class AiOrchestrator:
             act = media_aliases[low]
             res = await self.tools.execute("control_media", {"action": act}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-media", "name": "control_media", "arguments": {"action": act}, "result": res}
+            if is_gu and res.get("ok"):
+                gu_media_msgs = {
+                    "volume_up": "વોલ્યુમ વધારી દીધો છે.",
+                    "volume_down": "વોલ્યુમ ઘટાડી દીધો છે.",
+                    "mute": "અવાજ મ્યૂટ કરી દીધો છે.",
+                    "unmute": "અવાજ અનમ્યૂટ કરી દીધો છે.",
+                    "play_pause": "મીડિયા પ્લે/પોઝ કર્યું છે.",
+                    "next_track": "આગળનું ગીત ચલાવ્યું છે.",
+                    "prev_track": "પાછળનું ગીત ચલાવ્યું છે.",
+                }
+                return gu_media_msgs.get(act, str(res.get("message") or "મીડિયા કંટ્રોલ કર્યું છે.")), [rec]
             return str(res.get("message") or res.get("error")), [rec]
 
         if low in ("list tasks", "show tasks", "what tasks are running", "active tasks"):
@@ -1698,15 +1836,45 @@ class AiOrchestrator:
             rec = {"id": "local-tasks", "name": "list_tasks", "arguments": {"status": "all"}, "result": res}
             active = [t for t in res.get("tasks", []) if t.get("status") == "in_progress"]
             if active:
-                summary = "Active tasks:\n" + "\n".join(f"- **{t['title']}** ({t['progress']}% — {t['current_step']})" for t in active)
+                hdr = "ચાલુ ટાસ્ક:\n" if is_gu else "Active tasks:\n"
+                summary = hdr + "\n".join(f"- **{t['title']}** ({t['progress']}% — {t['current_step']})" for t in active)
             else:
-                summary = f"No tasks currently running ({res.get('count', 0)} recent tasks in history)."
+                summary = (
+                    f"હાલ કોઈ ટાસ્ક ચાલુ નથી (ઇતિહાસમાં {res.get('count', 0)} ટાસ્ક)."
+                    if is_gu
+                    else f"No tasks currently running ({res.get('count', 0)} recent tasks in history)."
+                )
             return summary, [rec]
 
         if low in ("cancel all tasks", "stop all tasks"):
             res = await self.tools.execute("cancel_task", {"task_id": "all"}, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-cancel-tasks", "name": "cancel_task", "arguments": {"task_id": "all"}, "result": res}
+            if is_gu and res.get("ok"):
+                return "બધા ચાલુ ટાસ્ક રદ કરી દીધા છે.", [rec]
             return str(res.get("message") or res.get("error")), [rec]
+
+        # Memory remember / recall fast-path (keeps Gujarati "યાદ રાખ" / "મેં શું કહ્યું હતું" instant)
+        m_rem = re.match(r"^(?:remember(?:\s+that)?|save\s+memory)\s+(.+)$", cmd, re.IGNORECASE)
+        if m_rem:
+            fact = m_rem.group(1).strip().rstrip(".!?")
+            low_f = f" {fact.lower()} "
+            if fact and not any(tok in low_f for tok in (" and open ", " and launch ", " and close ", " and message ", " and check ", "password", "api key", "secret", "token", "otp")):
+                slug = "_".join(re.findall(r"[a-z0-9]+", fact.lower())[:4]) or f"gu_{hashlib.sha256(fact.encode('utf-8')).hexdigest()[:10]}"
+                args = {"key": f"fact_{slug}", "content": fact, "scope": "project" if project_id else "global"}
+                res = await self.tools.execute("remember_fact", args, conversation_id=conversation_id, project_id=project_id)
+                rec = {"id": "local-remember", "name": "remember_fact", "arguments": args, "result": res}
+                if res.get("ok"):
+                    return (f"યાદ રાખી લીધું છે: {fact}" if is_gu else f"Remembered: {fact}"), [rec]
+
+        m_recall = re.match(r"^(?:recall\s+memory|what\s+did\s+i\s+(?:say|tell\s+you)|show\s+memories?)(?:\s+(?:about|for)\s+(.+))?$", low)
+        if m_recall:
+            q = (m_recall.group(1) or "").strip()
+            mems = self.memory.search(query=q, project_id=project_id)
+            if not mems:
+                return ("મેમરીમાં હજુ સુધી કોઈ સાચવેલી માહિતી મળી નથી." if is_gu else "No saved memories found."), []
+            hdr = "યાદ રાખેલી માહિતી:\n" if is_gu else "Remembered facts:\n"
+            lines = [hdr + "\n".join(f"- **{m['key']}**: {m['content']}" for m in mems[:6])]
+            return lines[0], []
 
         # Skip fast-path for multi-step, messaging, or prompt-creation requests so LLM plans all steps accurately
         padded = f" {low} "
@@ -1745,6 +1913,8 @@ class AiOrchestrator:
             args = {"query": q, "engine": eng}
             res = await self.tools.execute("search_web", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-websearch", "name": "search_web", "arguments": args, "result": res}
+            if is_gu and res.get("ok"):
+                return f"{eng} પર '{q}' માટે સર્ચ ખોલી દીધું છે.", [rec]
             return str(res.get("message") or f"Opened {eng} search for {q}."), [rec]
 
         def _resolve_pronoun_target(raw_target: str) -> str:
@@ -1771,7 +1941,10 @@ class AiOrchestrator:
                 rec = {"id": "local-close", "name": "close_application", "arguments": args, "result": res}
                 err_low = str(res.get("error") or "").lower()
                 if res.get("ok") or "cancelled by user" in err_low or "remained open" in err_low or not has_llm_key:
-                    reply = res.get("message") if res.get("ok") else (res.get("error") or "Could not close application.")
+                    if is_gu:
+                        reply = f"{target} બંધ કરી દીધું છે." if res.get("ok") else f"{target} બંધ કરી શકાયું નહીં: {res.get('error') or 'નિષ્ફળ.'}"
+                    else:
+                        reply = res.get("message") if res.get("ok") else (res.get("error") or "Could not close application.")
                     return str(reply), [rec]
                 return None
 
@@ -1783,11 +1956,14 @@ class AiOrchestrator:
         )
         if m_snap:
             target = _resolve_pronoun_target(m_snap.group(1).strip())
-            op = f"snap_{m_snap.group(2).lower()}"
+            side = m_snap.group(2).lower()
+            op = f"snap_{side}"
             args = {"target": target, "operation": op}
             res = await self.tools.execute("control_window", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-snap", "name": "control_window", "arguments": args, "result": res}
             if res.get("ok") or not has_llm_key:
+                if is_gu and res.get("ok"):
+                    return f"{target} ને {side} બાજુ ગોઠવી દીધું છે.", [rec]
                 return str(res.get("message") or res.get("error") or "Window snap failed."), [rec]
             return None
 
@@ -1795,6 +1971,8 @@ class AiOrchestrator:
             args = {"target": "", "operation": "minimize_all"}
             res = await self.tools.execute("control_window", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-minall", "name": "control_window", "arguments": args, "result": res}
+            if is_gu and res.get("ok"):
+                return "બધી વિન્ડો મિનિમાઇઝ કરી દીધી છે.", [rec]
             return str(res.get("message") or res.get("error")), [rec]
 
         if low in ("minimize other windows", "minimize others"):
@@ -1802,6 +1980,8 @@ class AiOrchestrator:
             res = await self.tools.execute("control_window", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-minothers", "name": "control_window", "arguments": args, "result": res}
             if res.get("ok") or not has_llm_key:
+                if is_gu and res.get("ok"):
+                    return "બાકીની વિન્ડોઝ મિનિમાઇઝ કરી દીધી છે.", [rec]
                 return str(res.get("message") or res.get("error")), [rec]
             return None
 
@@ -1822,6 +2002,8 @@ class AiOrchestrator:
             res = await self.tools.execute("control_window", args, conversation_id=conversation_id, project_id=project_id)
             rec = {"id": "local-mon", "name": "control_window", "arguments": args, "result": res}
             if res.get("ok") or not has_llm_key:
+                if is_gu and res.get("ok"):
+                    return f"{target} બીજા મોનિટર પર ખસેડી દીધું છે.", [rec]
                 return str(res.get("message") or res.get("error") or "Monitor move failed."), [rec]
             return None
 
@@ -1844,7 +2026,10 @@ class AiOrchestrator:
                 res = await self.tools.execute("control_window", args, conversation_id=conversation_id, project_id=project_id)
                 rec = {"id": "local-win", "name": "control_window", "arguments": args, "result": res}
                 if res.get("ok") or not has_llm_key:
-                    reply = res.get("message") if res.get("ok") else (res.get("error") or "Window action failed.")
+                    if is_gu:
+                        reply = f"{target} પર {op} કરી દીધું છે." if res.get("ok") else f"{target} પર {op} થઈ શક્યું નહીં: {res.get('error') or 'નિષ્ફળ.'}"
+                    else:
+                        reply = res.get("message") if res.get("ok") else (res.get("error") or "Window action failed.")
                     return str(reply), [rec]
                 return None
 
@@ -1854,6 +2039,8 @@ class AiOrchestrator:
             if re.match(r"^https?://", target, re.IGNORECASE):
                 res = await self.tools.execute("open_url", {"url": target}, conversation_id=conversation_id, project_id=project_id)
                 rec = {"id": "local-url", "name": "open_url", "arguments": {"url": target}, "result": res}
+                if is_gu and res.get("ok"):
+                    return f"{target} બ્રાઉઝરમાં ખોલી દીધું છે.", [rec]
                 return str(res.get("message") or res.get("error")), [rec]
             if "project" in low or "folder" in low:
                 clean = re.sub(r"\b(my|the|project|folder)\b", "", target, flags=re.IGNORECASE).strip()
@@ -1861,7 +2048,7 @@ class AiOrchestrator:
                     res = await self.tools.execute("open_folder", {"path": clean}, conversation_id=conversation_id, project_id=project_id)
                     if res.get("ok"):
                         rec = {"id": "local-folder", "name": "open_folder", "arguments": {"path": clean}, "result": res}
-                        return str(res.get("message")), [rec]
+                        return (f"{clean} ફોલ્ડર ખોલી દીધું છે." if is_gu else str(res.get("message"))), [rec]
             # Only fast-path simple short app launches (avoid hijacking multi-intent sentences)
             if len(target.split()) > 5:
                 return None
@@ -1874,10 +2061,120 @@ class AiOrchestrator:
             )
             if res.get("ok") or not has_llm_key:
                 rec = {"id": "local-launch", "name": "launch_application", "arguments": {"target": target, "new_window": new_win}, "result": res}
-                reply = res.get("message") if res.get("ok") else (res.get("error") or "Could not launch app.")
+                if is_gu:
+                    reply = f"{target} ખોલી દીધું છે." if res.get("ok") else f"{target} ખોલી શકાયું નહીં: {res.get('error') or 'નિષ્ફળ.'}"
+                else:
+                    reply = res.get("message") if res.get("ok") else (res.get("error") or "Could not launch app.")
                 return str(reply), [rec]
 
         return None
+
+    async def _invoke_tts_callback(self, spoken: str, *, lang_hint: str = "") -> None:
+        if not self.tts_callback or not spoken.strip():
+            return
+        try:
+            sig = inspect.signature(self.tts_callback)
+            if "lang_hint" in sig.parameters:
+                await self.tts_callback(spoken, lang_hint=lang_hint)  # type: ignore[call-arg]
+                return
+        except (ValueError, TypeError):
+            pass
+        await self.tts_callback(spoken)
+
+    @staticmethod
+    def _local_short_spoken_fallback(
+        reply_text: str,
+        *,
+        user_lang: str,
+        tool_records: list[dict[str, Any]],
+    ) -> str:
+        clean = AiOrchestrator._speech_friendly_text(reply_text, max_len=360)
+        if not clean:
+            return ""
+        # Strip bullet prefixes and collapse to first natural sentence <= 145 chars
+        clean = re.sub(r"\bCode snippet omitted\.\s*", "", clean).strip()
+        first_part = re.split(r"(?<=[.!?।])\s+", clean, maxsplit=1)[0].strip()
+        candidate = first_part or clean
+        if len(candidate) > 145:
+            trimmed = candidate[:142].rsplit(" ", 1)[0].rstrip(",;:- ")
+            candidate = (trimmed + ".") if trimmed else candidate[:145]
+        if len(tool_records) >= 2 and len(candidate) > 130:
+            ok_n = sum(1 for r in tool_records if (r.get("result") or {}).get("ok") is not False)
+            if user_lang in ("gu", "gujlish"):
+                return f"તમારા {ok_n} કામ સફળતાપૂર્વક પૂર્ણ થઈ ગયા છે."
+            if user_lang in ("hi", "hinglish"):
+                return f"आपके {ok_n} काम पूरे हो गए हैं।"
+            return f"Completed {ok_n} of {len(tool_records)} requested tasks."
+        return candidate
+
+    async def _summarize_for_speech(
+        self,
+        *,
+        user_text: str,
+        reply_text: str,
+        user_lang: str,
+        tool_records: list[dict[str, Any]],
+    ) -> str:
+        """Condense verbose responses or task completions via AI into ONE short natural spoken sentence."""
+        clean_base = self._speech_friendly_text(reply_text, max_len=1400)
+        if not clean_base:
+            return ""
+        raw_trimmed = (reply_text or "").strip()
+        has_rich_formatting = ("```" in raw_trimmed) or ("\n-" in raw_trimmed) or ("\n*" in raw_trimmed) or (raw_trimmed.count("\n") >= 2)
+        sentence_count = len([s for s in re.split(r"[.!?।]+", clean_base) if s.strip()])
+        if not tool_records and not has_rich_formatting and len(clean_base) <= 130 and sentence_count <= 2:
+            return clean_base
+        if tool_records and not has_rich_formatting and len(clean_base) <= 95 and sentence_count <= 1:
+            return clean_base
+
+        settings = self.db.get_settings()
+        url, model, api_key = self._resolve_provider_endpoint(settings)
+        url, model, api_key, _ = self._prefer_fluent_indic_endpoint(settings, user_lang, url, model, api_key)
+        if settings.ai.flash_mode and httpx.AsyncClient is _ORIG_HTTPX_CLIENT:
+            flash = resolve_flash_endpoint(self.db, settings, (url, model, api_key))
+            if flash:
+                url, model, api_key, _ = flash
+
+        lang_rule = {
+            "gu": "Reply in ONE short natural spoken sentence in pure Gujarati script (ગુજરાતી, max 18 words). Zero markdown, zero Devanagari.",
+            "gujlish": "Reply in ONE short natural spoken sentence in pure Gujarati script (ગુજરાતી, max 18 words) so Gujarati TTS speaks clearly.",
+            "hi": "Reply in ONE short natural spoken sentence in natural Hindi (हिन्दी, max 18 words). Zero markdown.",
+            "hinglish": "Reply in ONE short natural spoken sentence in Hindi/Hinglish (max 18 words). Zero markdown.",
+        }.get(user_lang, "Reply in ONE short, natural spoken sentence (max 20 words). No markdown, lists, or file paths.")
+
+        prompt = (
+            "Rewrite the completed assistant output into one short, warm, spoken confirmation sentence for TTS.\n"
+            f"{lang_rule}\n"
+            f"User asked: {user_text[:180]}\n"
+            f"Full output: {clean_base[:1100]}"
+        )
+        if api_key or settings.ai.provider == "Ollama":
+            try:
+                headers = {"Content-Type": "application/json"}
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                if "openrouter.ai" in url:
+                    headers["HTTP-Referer"] = "https://kai.desktop"
+                    headers["X-Title"] = "KAI Desktop"
+                body: dict[str, Any] = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "max_tokens": 90,
+                    "stream": False,
+                }
+                async with httpx.AsyncClient(timeout=7.5) as client:
+                    resp = await client.post(url, headers=headers, json=body)
+                    if resp.status_code < 400:
+                        msg = resp.json()["choices"][0]["message"]
+                        raw = str(msg.get("content") or msg.get("reasoning_content") or "")
+                        short_line = self._speech_friendly_text(_strip_think_blocks(raw), max_len=210)
+                        if short_line:
+                            return short_line
+            except Exception:
+                pass
+
+        return self._local_short_spoken_fallback(reply_text, user_lang=user_lang, tool_records=tool_records)
 
     @staticmethod
     def _compact_bubble_summary(text: str) -> str:
@@ -1886,7 +2183,7 @@ class AiOrchestrator:
         return (first_line[:92] + "…") if len(first_line) > 95 else first_line
 
     @staticmethod
-    def _speech_friendly_text(text: str) -> str:
+    def _speech_friendly_text(text: str, max_len: int = 600) -> str:
         clean = re.sub(r"<think>[\s\S]*?</think>", " ", text)
         clean = re.sub(r"```[\s\S]*?```", " Code snippet omitted. ", clean)
         clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", clean)
@@ -1894,7 +2191,7 @@ class AiOrchestrator:
         clean = re.sub(r"[A-Za-z]:\\(?:[^\\\s`\"']+[\\/])*([^\\\s`\"']+)", r"\1", clean)
         clean = re.sub(r"[`*_#>\[\]()]+", " ", clean)
         clean = re.sub(r"\s+", " ", clean).strip()
-        return clean[:600]
+        return clean[:max_len]
 
 
 def tool_calls_or_empty(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

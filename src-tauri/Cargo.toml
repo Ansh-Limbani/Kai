@@ -1,6 +1,6 @@
 [package]
 name = "kai-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "KAI Windows Desktop Companion, AI Assistant & Windows Agent"
 authors = ["Ansh-Limbani"]
 edition = "2021"

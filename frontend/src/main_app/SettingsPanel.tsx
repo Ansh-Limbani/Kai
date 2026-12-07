@@ -3,7 +3,13 @@ import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Vol
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import { listMonitors, type MonitorInfo } from "../shared/tauriBridge";
-import type { AnimationIntensity, KaiFullSettings, MascotState, VoiceStatus } from "../shared/types";
+import type {
+  AnimationIntensity,
+  GujaratiIntentModelStatus,
+  KaiFullSettings,
+  MascotState,
+  VoiceStatus,
+} from "../shared/types";
 
 interface SettingsPanelProps {
   settings: KaiFullSettings;
@@ -38,14 +44,61 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [loadingModels, setLoadingModels] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingModel, setTestingModel] = useState(false);
-  const [trainingStats, setTrainingStats] = useState<{ total: number; by_language: Record<string, number> } | null>(null);
+  const [trainingStats, setTrainingStats] = useState<{
+    total: number;
+    by_language: Record<string, number>;
+    gujarati_intent_model?: GujaratiIntentModelStatus;
+  } | null>(null);
   const [trainingBusy, setTrainingBusy] = useState(false);
   const [trainingNotice, setTrainingNotice] = useState("");
+  const [teachUtterance, setTeachUtterance] = useState("");
+  const [teachTool, setTeachTool] = useState("launch_application");
+  const [teachIntent, setTeachIntent] = useState("");
+  const [testingGuVoice, setTestingGuVoice] = useState(false);
+
+  const refreshTrainingStats = async () => {
+    try {
+      const s = await kaiApi.getTrainingStats();
+      setTrainingStats({
+        total: s.total,
+        by_language: s.by_language,
+        gujarati_intent_model: s.gujarati_intent_model,
+      });
+    } catch {
+      // Ignore stats fetch error when backend is warming up
+    }
+  };
+
+  const runTrainingAction = async (
+    pendingMessage: string,
+    action: () => Promise<{ message?: string; error?: string; gujarati_intent_model?: GujaratiIntentModelStatus }>,
+    fallbackMessage: string,
+    refreshStats = true
+  ) => {
+    setTrainingBusy(true);
+    setTrainingNotice(pendingMessage);
+    try {
+      const res = await action();
+      setTrainingNotice(res.message || res.error || fallbackMessage);
+      if (res.gujarati_intent_model) {
+        setTrainingStats((prev) =>
+          prev ? { ...prev, gujarati_intent_model: res.gujarati_intent_model } : prev
+        );
+      }
+      if (refreshStats) {
+        await refreshTrainingStats();
+      }
+    } catch (err) {
+      setTrainingNotice(err instanceof Error ? err.message : "Training request failed.");
+    } finally {
+      setTrainingBusy(false);
+    }
+  };
 
   useEffect(() => {
     void kaiApi.getVoices().then(setVoices).catch(() => {});
     void kaiApi.getVoiceDevices().then(setDevices).catch(() => {});
-    void kaiApi.getTrainingStats().then((s) => setTrainingStats({ total: s.total, by_language: s.by_language })).catch(() => {});
+    void refreshTrainingStats();
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
 
@@ -252,23 +305,47 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-5 text-xs">
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/25 flex items-center justify-between gap-4">
             <div>
-              <div className="font-semibold text-amber-200">Opt-In Background Microphone ("Hey KAI")</div>
+              <div className="font-semibold text-amber-200">Session Wake-Word Microphone ("Hey KAI")</div>
               <p className="text-slate-300 mt-0.5">
-                KAI never silently activates your microphone. Enable this explicitly when you want hands-free wake-word listening.
+                Always starts <strong className="text-white">OFF</strong> by default on launch. Enable here only when you want hands-free "Hey KAI" wake listening.
               </p>
             </div>
             <label className="flex items-center gap-2 shrink-0 cursor-pointer">
               <span className="text-slate-200 font-medium">{voiceStatus?.background_listening ? "Active" : "Off"}</span>
               <input
                 type="checkbox"
-                checked={settings.voice.background_listening}
-                onChange={(e) => update({ voice: { ...settings.voice, background_listening: e.target.checked } })}
+                checked={Boolean(voiceStatus?.background_listening)}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    void kaiApi.startBackgroundListening();
+                  } else {
+                    void kaiApi.stopBackgroundListening();
+                  }
+                }}
                 className="accent-amber-500 w-5 h-5"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+              <span>Auto-Start "Hey KAI" on Launch (Opt-In)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.voice.auto_start_wake_word)}
+                onChange={(e) =>
+                  update({
+                    voice: {
+                      ...settings.voice,
+                      auto_start_wake_word: e.target.checked,
+                      background_listening: e.target.checked ? settings.voice.background_listening : false,
+                    },
+                  })
+                }
+                className="accent-amber-500 w-4 h-4"
+              />
+            </label>
+
             <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
               <span>Require "Hey KAI" Wake Word</span>
               <input
@@ -298,6 +375,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 checked={settings.voice.speak_text_replies}
                 onChange={(e) => update({ voice: { ...settings.voice, speak_text_replies: e.target.checked } })}
                 className="accent-amber-500 w-4 h-4"
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer sm:col-span-2">
+              <div>
+                <div className="text-slate-100 font-medium">AI-Condensed Short Spoken Summaries</div>
+                <div className="text-[11px] text-slate-400">
+                  When a task finishes or a reply is long, AI condenses it to one short sentence before speaking aloud.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.voice.summarize_long_speech ?? true}
+                onChange={(e) => update({ voice: { ...settings.voice, summarize_long_speech: e.target.checked } })}
+                className="accent-amber-500 w-4 h-4 shrink-0"
               />
             </label>
 
@@ -373,10 +465,45 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
               >
                 <option value="auto">Auto-Detect (English + Gujarati + Hindi — Recommended)</option>
+                <option value="gu_en">Gujarati + Gujlish Bilingual (gu_en)</option>
                 <option value="gu">Gujarati Focused (gu)</option>
                 <option value="hi">Hindi / Hinglish Focused (hi)</option>
                 <option value="en">English Only (en)</option>
               </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 mb-1">Gujarati Speaking Voice (ગુજરાતી અવાજ)</label>
+              <div className="flex gap-2">
+                <select
+                  value={settings.voice.gujarati_tts_voice ?? "gu-IN-DhwaniNeural"}
+                  onChange={(e) => update({ voice: { ...settings.voice, gujarati_tts_voice: e.target.value } })}
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+                >
+                  <option value="gu-IN-DhwaniNeural">Dhwani (Gujarati Natural Female)</option>
+                  <option value="gu-IN-NiranjanNeural">Niranjan (Gujarati Natural Male)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={testingGuVoice}
+                  onClick={async () => {
+                    setTestingGuVoice(true);
+                    try {
+                      await kaiApi.testSpeak({
+                        text: "નમસ્તે! હું કાય છું, ગુજરાતીમાં તમારું કામ કરવા તૈયાર છું.",
+                        voice: settings.voice.gujarati_tts_voice ?? "gu-IN-DhwaniNeural",
+                        lang_hint: "gu",
+                      });
+                    } finally {
+                      setTestingGuVoice(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-medium shrink-0 flex items-center gap-1"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{testingGuVoice ? "Speaking..." : "Test ગુજરાતી"}</span>
+                </button>
+              </div>
             </div>
 
             <div>
@@ -574,81 +701,189 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
-          <div className="p-4 rounded-xl bg-black/30 border border-emerald-400/20 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-medium text-slate-200 flex items-center gap-2">
+          <div className="p-4 rounded-xl bg-[#11141D]/90 border border-white/10 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="font-medium text-slate-100 flex flex-wrap items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Cloud-Only Gujarati & Hindi Self-Training Studio
+                  <span>Indic Self-Training Studio (Gujarati & Hindi)</span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px]">
                     Zero Local GPU Heat
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Uses free cloud AI (OpenRouter <code className="text-amber-300">:free</code>, Groq, Gemini, NVIDIA) or ChatGPT Desktop web to teach KAI Gujarati (<span className="text-slate-200">ગુજરાતી</span>) & Hindi (<span className="text-slate-200">हिन्दी</span>) commands, plus exports Google Colab JSONL bundles. Never runs heavy local models on your laptop.
+                <div className="text-[11px] text-slate-400">
+                  Syncs Gujarati web corpora (GitHub, Wikipedia & lexicon), trains KAI&apos;s instant zero-GPU Gujarati (<span className="text-slate-200">ગુજરાતી</span>) intent classifier, and supports free cloud AI + Google Colab JSONL export.
                 </div>
               </div>
-              {trainingStats && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 text-[10.5px]">
-                  {trainingStats.total} trained examples
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const model = trainingStats?.gujarati_intent_model;
+                  if (model?.loaded) {
+                    const rawAcc = model.validation_accuracy ?? 0;
+                    const pct = (rawAcc <= 1 ? rawAcc * 100 : rawAcc).toFixed(1);
+                    return (
+                      <span
+                        title={model.model_type || "Gujarati Intent Classifier"}
+                        className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10.5px] font-medium tabular-nums"
+                      >
+                        Intent Model: {pct}% acc · {model.labels_count ?? 0} intents
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#161820] border border-white/10 text-slate-400 text-[10.5px]">
+                      Intent Model: Not trained
+                    </span>
+                  );
+                })()}
+                {trainingStats && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 text-[10.5px] tabular-nums">
+                    {trainingStats.total} trained examples
+                  </span>
+                )}
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <button
                 disabled={trainingBusy}
-                onClick={async () => {
-                  setTrainingBusy(true);
-                  setTrainingNotice("Asking ChatGPT Desktop (free web) to generate Gujarati/Hindi training data...");
-                  try {
-                    const res = await kaiApi.generateIndicTraining({ source: "chatgpt_desktop", count: 12 });
-                    setTrainingNotice(res.message || res.error || "Done.");
-                    const st = await kaiApi.getTrainingStats();
-                    setTrainingStats({ total: st.total, by_language: st.by_language });
-                  } finally {
-                    setTrainingBusy(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/35 text-emerald-200 text-[11px] font-medium transition"
+                onClick={() =>
+                  void runTrainingAction(
+                    "Syncing Gujarati web & lexicon corpus and retraining local intent classifier...",
+                    () =>
+                      kaiApi.trainBrowserCorpus({
+                        include_github: true,
+                        include_wikipedia: true,
+                        include_lexicon: true,
+                      }),
+                    "Gujarati web + local training complete."
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 disabled:cursor-not-allowed border border-amber-400/45 text-amber-200 text-[11px] font-semibold transition"
               >
-                {trainingBusy ? "Cloud Training..." : "Train via ChatGPT (Free)"}
+                {trainingBusy ? "Training..." : "Train Gujarati (Web + Local)"}
               </button>
               <button
                 disabled={trainingBusy}
-                onClick={async () => {
-                  setTrainingBusy(true);
-                  setTrainingNotice("Generating Gujarati & Hindi pairs via free cloud AI (laptop fans staying frosty)...");
-                  try {
-                    const res = await kaiApi.generateIndicTraining({ source: "cloud_free", count: 14 });
-                    setTrainingNotice(res.message || res.error || "Done.");
-                    const st = await kaiApi.getTrainingStats();
-                    setTrainingStats({ total: st.total, by_language: st.by_language });
-                  } finally {
-                    setTrainingBusy(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[11px] font-medium transition"
+                onClick={() =>
+                  void runTrainingAction(
+                    "Training local zero-GPU Gujarati intent classifier from KAI training bank...",
+                    () => kaiApi.trainGujaratiLocal(),
+                    "Local Gujarati intent classifier trained."
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 disabled:cursor-not-allowed border border-cyan-400/35 text-cyan-200 text-[11px] font-medium transition"
+              >
+                Train Local Classifier
+              </button>
+              <button
+                disabled={trainingBusy}
+                onClick={() =>
+                  void runTrainingAction(
+                    "Asking ChatGPT Desktop (free web) to generate Gujarati/Hindi training data...",
+                    () => kaiApi.generateIndicTraining({ source: "chatgpt_desktop", count: 12 }),
+                    "Done."
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-400/35 text-emerald-200 text-[11px] font-medium transition"
+              >
+                Train via ChatGPT (Free)
+              </button>
+              <button
+                disabled={trainingBusy}
+                onClick={() =>
+                  void runTrainingAction(
+                    "Generating Gujarati & Hindi pairs via free cloud AI (laptop fans staying frosty)...",
+                    () => kaiApi.generateIndicTraining({ source: "cloud_free", count: 14 }),
+                    "Done."
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-[#161820] hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed border border-cyan-400/30 text-cyan-200 text-[11px] font-medium transition"
               >
                 Train via Free Cloud AI
               </button>
               <button
                 disabled={trainingBusy}
-                onClick={async () => {
-                  setTrainingBusy(true);
-                  setTrainingNotice("Exporting ChatML JSONL + Free Cloud Colab QLoRA notebook script...");
-                  try {
-                    const res = await kaiApi.exportFinetuneDataset();
-                    setTrainingNotice(res.message || res.error || "Exported.");
-                  } finally {
-                    setTrainingBusy(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500/18 hover:bg-amber-500/28 border border-amber-400/35 text-amber-200 text-[11px] transition"
+                onClick={() =>
+                  void runTrainingAction(
+                    "Exporting ChatML JSONL + Free Cloud Colab QLoRA notebook script...",
+                    () => kaiApi.exportFinetuneDataset(),
+                    "Exported.",
+                    false
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-[#161820] hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed border border-white/12 text-amber-200 text-[11px] transition"
               >
                 Export Colab Cloud JSONL
               </button>
             </div>
             {trainingNotice && <div className="text-[11px] text-amber-200/90">{trainingNotice}</div>}
+
+            <div className="pt-2.5 border-t border-white/8 space-y-2">
+              <div className="text-[11px] font-medium text-slate-300">
+                Teach Custom Gujarati / Gujlish Voice Phrase
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  value={teachUtterance}
+                  onChange={(e) => setTeachUtterance(e.target.value)}
+                  placeholder="e.g. બ્રાઉઝર ખોલી આપ / vs code chalu kar"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
+                />
+                <select
+                  value={teachTool}
+                  onChange={(e) => setTeachTool(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#161820] border border-white/10 text-[11px] text-slate-100"
+                >
+                  <option value="launch_application">launch_application</option>
+                  <option value="close_application">close_application</option>
+                  <option value="send_app_message">send_app_message</option>
+                  <option value="send_discord_dm">send_discord_dm</option>
+                  <option value="control_media">control_media</option>
+                  <option value="get_system_info">get_system_info</option>
+                  <option value="capture_screenshot">capture_screenshot</option>
+                  <option value="read_screen">read_screen</option>
+                  <option value="research_web">research_web</option>
+                  <option value="search_web">search_web</option>
+                  <option value="schedule_timer">schedule_timer</option>
+                  <option value="remember_fact">remember_fact</option>
+                  <option value="open_folder">open_folder</option>
+                </select>
+                <div className="flex gap-1.5">
+                  <input
+                    value={teachIntent}
+                    onChange={(e) => setTeachIntent(e.target.value)}
+                    placeholder="English intent (optional)"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
+                  />
+                  <button
+                    type="button"
+                    disabled={trainingBusy || !teachUtterance.trim()}
+                    onClick={() => {
+                      const utt = teachUtterance.trim();
+                      if (!utt) return;
+                      void runTrainingAction(
+                        "Teaching phrase & updating Gujarati voice model...",
+                        async () => {
+                          const r = await kaiApi.teachPhrase({
+                            utterance: utt,
+                            tool_name: teachTool,
+                            normalized_intent: teachIntent.trim() || utt,
+                          });
+                          await kaiApi.trainGujaratiLocal();
+                          setTeachUtterance("");
+                          setTeachIntent("");
+                          return r;
+                        },
+                        "Phrase learned & Gujarati classifier updated."
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-[11px] shrink-0"
+                  >
+                    Teach
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="p-4 rounded-xl bg-black/25 border border-white/8 space-y-2.5">

@@ -45,16 +45,20 @@ export interface CompanionSettings {
 
 export interface VoiceSettings {
   background_listening: boolean;
+  auto_start_wake_word?: boolean;
   wake_word_enabled: boolean;
   wake_word_phrase: string;
   wake_word_sensitivity: number;
   stt_engine: "auto" | "groq" | "vosk" | "windows";
-  stt_language?: string;
+  /** Speech recognition mode: 'auto' | 'gu_en' | 'gu' | 'hi' | 'en'. */
+  stt_language?: "auto" | "gu_en" | "gu" | "hi" | "en" | string;
   tts_enabled: boolean;
   tts_muted: boolean;
   speak_text_replies: boolean;
+  summarize_long_speech?: boolean;
   tts_engine: "auto" | "edge" | "sapi";
   tts_voice: string;
+  gujarati_tts_voice?: string;
   tts_speed: number;
   push_to_talk_shortcut: string;
   open_kai_shortcut: string;
@@ -173,6 +177,7 @@ export interface ConfirmationRequest {
 
 export interface VoiceStatus {
   background_listening: boolean;
+  auto_start_wake_word?: boolean;
   live_voice: boolean;
   mic_active: boolean;
   is_awake: boolean;
@@ -180,8 +185,11 @@ export interface VoiceStatus {
   ptt_active: boolean;
   tts_muted: boolean;
   speak_text_replies: boolean;
+  summarize_long_speech?: boolean;
   tts_voice: string;
+  gujarati_tts_voice?: string;
   tts_speed: number;
+  stt_language?: string;
   wake_word_enabled: boolean;
   wake_word_sensitivity: number;
   vosk_available: boolean;
@@ -205,4 +213,13 @@ export interface BootstrapState {
   pending_confirmations: ConfirmationRequest[];
   voice: VoiceStatus;
   companion: CompanionLiveStatus;
+}
+
+export interface GujaratiIntentModelStatus {
+  loaded: boolean;
+  model_type?: string;
+  source_repo?: string;
+  labels_count?: number;
+  validation_accuracy?: number;
+  path?: string;
 }

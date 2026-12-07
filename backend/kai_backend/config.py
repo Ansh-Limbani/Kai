@@ -99,16 +99,19 @@ class CompanionSettings(BaseModel):
 class VoiceSettings(BaseModel):
     # Privacy guarantee: microphone listening NEVER silently activates without user enabling it.
     background_listening: bool = False
+    auto_start_wake_word: bool = False
     wake_word_enabled: bool = True
     wake_word_phrase: str = "hey kai"
     wake_word_sensitivity: float = Field(default=0.65, ge=0.1, le=1.0)
     stt_engine: str = "auto"  # auto | groq | vosk | windows
-    stt_language: str = "auto"  # auto | en | hi | gu
+    stt_language: str = "auto"  # auto | gu_en | gu | hi | en
     tts_enabled: bool = True
     tts_muted: bool = False
     speak_text_replies: bool = True
+    summarize_long_speech: bool = True
     tts_engine: str = "auto"  # auto | edge | sapi
     tts_voice: str = "en-US-AriaNeural"
+    gujarati_tts_voice: str = "gu-IN-DhwaniNeural"
     tts_speed: float = Field(default=1.0, ge=0.7, le=1.5)
     push_to_talk_shortcut: str = "Ctrl+Shift+Space"
     open_kai_shortcut: str = "Ctrl+Shift+K"
@@ -117,7 +120,7 @@ class VoiceSettings(BaseModel):
 
 
 class AiSettings(BaseModel):
-    provider: str = "Groq"  # Groq | NVIDIA | OpenRouter | Gemini | OpenAI | Ollama | Custom
+    provider: str = "Groq"  # Groq | Anthropic | NVIDIA | OpenRouter | Gemini | OpenAI | Ollama | Custom
     model: str = "openai/gpt-oss-20b"
     custom_base_url: str = ""
     temperature: float = Field(default=0.3, ge=0.0, le=1.5)
@@ -142,6 +145,15 @@ RETIRED_GROQ_MODELS = {
 
 
 PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
+    "Anthropic": {
+        "base_url": "https://api.anthropic.com/v1",
+        "models": [
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            "claude-opus-4-6",
+            "claude-sonnet-4-5",
+        ],
+    },
     "Groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "models": [

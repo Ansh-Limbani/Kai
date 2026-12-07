@@ -9,19 +9,22 @@ We welcome pull requests, Gujarati & Hindi phrase improvements, Windows workflow
 - Python 3.11+ (`D:\kai\backend\.venv`)
 - Node.js 20+ & npm
 - Rust toolchain (for Tauri v2 desktop wrapper in `src-tauri/`)
-- .NET 8 SDK (for `src/Kai.Core` helpers & tests)
+- .NET 10 SDK (for `src/Kai.Core` helpers & tests)
 
 ### Running Checks Locally
 
 ```powershell
 # 1. Backend tests (Python)
-D:\kai\backend\.venv\Scripts\python.exe -m pytest D:\kai\backend\tests -v
+Push-Location D:\kai\backend; .\.venv\Scripts\python.exe -m pytest -v; Pop-Location
 
-# 2. Frontend type-check (React + TypeScript)
-Push-Location D:\kai\frontend; .\node_modules\.bin\tsc.cmd --noEmit; Pop-Location
+# 2. Frontend type-check & build (React + TypeScript)
+Push-Location D:\kai\frontend; npx tsc --noEmit; npm run build; Pop-Location
 
 # 3. .NET core tests
 dotnet test D:\kai\tests\Kai.Core.Tests\Kai.Core.Tests.csproj --no-restore
+
+# 4. Tauri Rust shell check
+cargo check --manifest-path D:\kai\src-tauri\Cargo.toml
 ```
 
 ## Guidelines

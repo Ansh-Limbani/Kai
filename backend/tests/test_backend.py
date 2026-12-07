@@ -178,3 +178,150 @@ def test_api_auth_and_shared_state(tmp_path: Path) -> None:
         put_resp = client.put("/api/settings", headers=headers, json=settings.model_dump())
         assert put_resp.status_code == 200
         assert put_resp.json()["settings"]["companion"]["size"] == 112
+
+
+def test_local_api_hardening_for_cors_and_attachments(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from kai_backend.main import MAX_ATTACHMENT_BYTES, create_app
+
+    app = create_app(data_dir=tmp_path, api_token="local-token")
+    with TestClient(app) as client:
+        evil_preflight = client.options(
+            "/api/state",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert evil_preflight.headers.get("access-control-allow-origin") is None
+
+        allowed_preflight = client.options(
+            "/api/state",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert allowed_preflight.status_code == 200
+        assert allowed_preflight.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+
+        oversized = client.post(
+            "/api/attachments/upload",
+            headers={
+                "Authorization": "Bearer local-token",
+                "Content-Length": str(MAX_ATTACHMENT_BYTES + 1),
+            },
+            files={"file": ("large.txt", b"not actually large", "text/plain")},
+        )
+        assert oversized.status_code == 413
+        assert list((tmp_path / "attachments").glob("*")) == []
+
+        small = client.post(
+            "/api/attachments/upload",
+            headers={"Authorization": "Bearer local-token"},
+            files={"file": ("notes.txt", b"safe attachment", "text/plain")},
+        )
+        assert small.status_code == 200
+        assert small.json()["size"] == len(b"safe attachment")
+
+
+def test_hey_kai_never_auto_starts_without_explicit_opt_in_and_syncs_stop(tmp_path: Path) -> None:
+    from kai_backend.main import create_app
+
+    # Simulate stale DB where background_listening was left True from an earlier session
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    s = db.get_settings()
+    s.voice.background_listening = True
+    s.voice.auto_start_wake_word = False
+    db.save_settings(s)
+
+    app = create_app(data_dir=tmp_path, api_token="tok-wake")
+    with TestClient(app) as client:
+        hdrs = {"Authorization": "Bearer tok-wake"}
+        st = client.get("/api/state", headers=hdrs).json()
+        assert st["voice"]["background_listening"] is False
+        assert st["settings"]["voice"]["background_listening"] is False
+        assert st["voice"]["mic_active"] is False
+
+        # Emergency stop persists background_listening=False
+        s2 = KaiFullSettings.model_validate(st["settings"])
+        s2.voice.background_listening = True
+        db.save_settings(s2)
+        em = client.post("/api/emergency-stop", headers=hdrs)
+        assert em.status_code == 200
+        assert db.get_settings().voice.background_listening is False
+
+
+@pytest.mark.asyncio
+async def test_ai_short_spoken_summary_and_gujarati_voice_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kai_backend.ai_orchestrator import AiOrchestrator
+    from kai_backend.voice.engine import VoiceEngine
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    mem = MemoryManager(db)
+    tasks = TaskManager(db, lambda _e: asyncio.sleep(0))
+    sec = SecurityGate(db, lambda _e: asyncio.sleep(0))
+
+    spoken_calls: list[tuple[str, str]] = []
+
+    async def fake_tts(txt: str, *, lang_hint: str = "") -> None:
+        spoken_calls.append((txt, lang_hint))
+
+    orch = AiOrchestrator(
+        db=db,
+        memory=mem,
+        tasks=tasks,
+        security=sec,
+        broadcaster=lambda _e: asyncio.sleep(0),
+        tts_callback=fake_tts,
+    )
+    # Bundled pre-trained Gujarati intent model is loaded automatically on fresh DB
+    assert orch.trainer.get_intent_model_status()["loaded"] is True
+
+    # Voice selection chooses Gujarati neural voice for Gujarati script and Gujlish lang_hint
+    assert VoiceEngine._pick_voice_for_text("તમારું કામ થઈ ગયું છે.", "en-US-AriaNeural") == "gu-IN-DhwaniNeural"
+    assert VoiceEngine._pick_voice_for_text("Chrome kholi didhu chhe.", "en-US-AriaNeural", lang_hint="gujlish", gujarati_voice="gu-IN-NiranjanNeural") == "gu-IN-NiranjanNeural"
+
+    # Long completed task reply gets condensed via AI into 1 short spoken sentence
+    db.set_api_key("Groq", "gsk_mock_summary")
+
+    class _MockResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {"message": {"content": "I inspected your Needora project and fixed the failing API route."}}
+                ]
+            }
+
+    class _MockClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return _MockResp()
+
+    monkeypatch.setattr("kai_backend.ai_orchestrator.httpx.AsyncClient", _MockClient)
+    long_reply = (
+        "I inspected your entire Needora backend repository across 18 TypeScript files, verified the Prisma schema, "
+        "fixed three missing validation checks in route.ts, updated the unit test suite, and confirmed all 42 checks pass.\n"
+        "- File 1: D:\\projects\\Needora\\src\\app\\api\\route.ts\n"
+        "- File 2: D:\\projects\\Needora\\tests\\api.test.ts"
+    )
+    short_spoken = await orch._summarize_for_speech(
+        user_text="check and fix Needora API",
+        reply_text=long_reply,
+        user_lang="en",
+        tool_records=[{"name": "inspect_project", "result": {"ok": True}}],
+    )
+    assert short_spoken == "I inspected your Needora project and fixed the failing API route."
+    assert len(short_spoken) < 120

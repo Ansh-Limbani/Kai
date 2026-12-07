@@ -62,9 +62,6 @@ class WakeWordGate:
                     "hi kai",
                     "hello kai",
                     "yo kai",
-                    "hey guy",
-                    "hey guys",
-                    "a kai",
                     "okay kai",
                     "ok kai",
                     "હે કાય",
@@ -80,6 +77,9 @@ class WakeWordGate:
                     "સાંભળ કાય",
                     "સાંભળ કાઈ",
                     "બોલ કાય",
+                    "બોલ કાઈ",
+                    "કાય સાંભળ",
+                    "કાઈ સાંભળ",
                     "હે જાર્વિસ",
                     "અરે જાર્વિસ",
                     "हे काई",
@@ -94,10 +94,11 @@ class WakeWordGate:
                     "sun kai",
                     "halo kai",
                     "sambhal kai",
+                    "bol kai",
                 ]
             )
-            if self.sensitivity >= 0.75:
-                variants.extend(["hey sky", "hey kyle"])
+            if self.sensitivity >= 0.85:
+                variants.extend(["hey guy", "hey guys", "a kai", "hey sky", "hey kyle"])
         seen: list[str] = []
         for v in variants:
             if v and v not in seen:

@@ -940,10 +940,15 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "export_finetune_dataset",
-            "description": "Export KAI's trained Gujarati/Hindi/mixed dataset into Cloud-Ready ChatML tool-calling JSONL and a free Google Colab QLoRA script (never runs local GPU/Ollama builds).",
+            "description": "Export KAI's trained Gujarati/Hindi/mixed dataset into Cloud-Ready ChatML tool-calling JSONL + QLoRA script and a Gujarati iNLTK/ULMFiT intent-classifier Colab bundle (goru001/nlp-for-gujarati, zero local GPU).",
             "parameters": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "format": {
+                        "type": "string",
+                        "description": "Export target: 'all' (default), 'chatml_colab', or 'gujarati_inltk_colab'.",
+                    }
+                },
             },
         },
     },
@@ -1057,41 +1062,47 @@ def select_tools_for_query(
     domain_signals: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("comms_worker", (
             "message", "msg", "dm", "text", "send", "hi", "hello", "reply",
-            "discord", "whatsapp", "telegram", "slack", "teams", "contact", "mom",
-            "વોટ્સએપ", "વોટ્સઅપ", "ડિસ્કોર્ડ", "મેસેજ", "મોકલ", "મમ્મી", "પપ્પા", "હાય", "હેલો", "mokal",
+            "discord", "whatsapp", "telegram", "slack", "teams", "contact", "mom", "dad",
+            "વોટ્સએપ", "વોટ્સઅપ", "ડિસ્કોર્ડ", "ટેલિગ્રામ", "સ્લેક", "મેસેજ", "મોકલ", "મમ્મી", "પપ્પા", "હાય", "હેલો", "mokal", "mokli",
             "व्हाट्सएप", "डिस्कॉर्ड", "मेसेज", "मैसेज", "भेजो", "मम्मी", "पापा", "bhej",
         )),
         ("ai_bridge", (
             "chatgpt", "gpt", "antigravity", "prompt", "clipboard", "copied", "paste", "bridge",
-            "ચેટજીપીટી", "એન્ટિગ્રેવિટી", "પ્રોમ્પ્ટ", "ક્લિપબોર્ડ", "કોપી",
+            "ચેટજીપીટી", "એન્ટિગ્રેવિટી", "એન્ટીગ્રેવિટી", "પ્રોમ્પ્ટ", "ક્લિપબોર્ડ", "કોપી",
             "चैटजीपीटी", "एंटीग्रैविटी", "प्रॉम्प्ट", "क्लिपबोर्ड", "कॉपी",
         )),
         ("code_researcher", (
             "project", "code", "file", "folder", "dir", "grep", "search files", "edit", "write",
             "copy", "move", "rename", "create", "terminal", "shell", "powershell", "bug",
             "git", "todo", "repo", "src", "backend", "frontend", "workspace",
-            "પ્રોજેક્ટ", "ફાઈલ", "ફાઇલ", "ફોલ્ડર", "કોડ", "ટર્મિનલ", "પ્રोजेक्ट", "फ़ाइल", "फोल्डर", "कोड",
+            "downloads", "desktop", "documents", "pictures",
+            "પ્રોજેક્ટ", "ફાઈલ", "ફાઇલ", "ફોલ્ડર", "કોડ", "ટર્મિનલ", "ડાઉનલોડ", "ડાઉનલોડ્સ", "ડેસ્કટોપ", "ડોક્યુમેન્ટ", "પિક્ચર્સ",
+            "प्रोजेक्ट", "फ़ाइल", "फोल्डर", "कोड",
         )),
         ("web_researcher", (
             "search", "research", "online", "web", "google", "youtube", "github", "http", "https",
             "url", "link", "site", "page", "article", "news", "docs", "latest", "find out", "how to",
-            "શોધ", "સર્ચ", "ઓનલાઇન", "ગૂગલ", "યુટ્યુબ", "વેબ", "માહિતી", "shodh",
+            "શોધ", "સર્ચ", "ઓનલાઇન", "ગૂગલ", "યુટ્યુબ", "યૂટ્યુબ", "વેબ", "માહિતી", "shodh",
             "खोज", "सर्च", "ऑनलाइन", "गूगल", "यूट्यूब", "जानकारी", "dhundh",
         )),
         ("desktop_ops", (
             "open", "close", "quit", "kill", "window", "focus", "snap", "tile", "split",
-            "minimize", "maximize", "click", "type", "hotkey", "press", "scroll", "drag",
-            "screenshot", "screen", "see", "look", "vision", "volume", "mute", "music", "song",
-            "ખોલ", "બંધ", "ચાલુ", "ટાઇલ", "બાજુ", "વિન્ડો", "સ્ક્રીન", "વોલ્યુમ", "અવાજ", "ચલાવ", "khol",
-            "खोल", "बंद", "विंडो", "स्क्रीन", "वॉल्यूम", "चलाओ", "bandh",
+            "minimize", "maximize", "restore", "click", "type", "hotkey", "press", "scroll", "drag",
+            "screenshot", "screen", "see", "look", "vision", "volume", "mute", "unmute", "music", "song", "play", "pause", "next", "previous",
+            "ખોલ", "બંધ", "ચાલુ", "ટાઇલ", "બાજુ", "વિન્ડો", "સ્ક્રીન", "વોલ્યુમ", "અવાજ", "ચલાવ", "વગાડ", "પોઝ",
+            "મ્યૂટ", "મ્યુટ", "અનમ્યૂટ", "ગીત", "ગાણું", "સંગીત", "મિનિમાઇઝ", "મેક્સિમાઇઝ", "રિસ્ટોર", "ફોકસ", "નાનું", "મોટું",
+            "khol", "kholi", "bandh", "avaj", "vadhar", "ghatad", "ochho", "ganu", "git",
+            "खोल", "बंद", "विंडो", "स्क्रीन", "वॉल्यूम", "चलाओ",
         )),
         ("workflow_runner", (
             "task", "workflow", "timer", "remind", "schedule", "cancel", "clear", "memory",
-            "remember", "forget", "health", "audit", "brief", "cpu", "ram", "battery", "disk",
+            "remember", "recall", "forget", "health", "audit", "brief", "cpu", "ram", "battery", "disk",
             "train", "finetune", "fine-tune", "teach", "gujarati", "hindi", "indic", "ollama", "dataset",
             "dictionary", "meaning", "mean", "translate", "translation", "define", "lexicon", "vocab",
-            "ટાસ્ક", "ટાઇમર", "મિનિટ", "સેકન્ડ", "યાદ", "બેટરી", "સીપીયુ", "ડિસ્ક", "રેમ", "વર્કફ્લો",
+            "ટાસ્ક", "ટાઇમર", "ટાયમર", "મિનિટ", "સેકન્ડ", "યાદ", "નોંધી", "સેવ", "મેમરી", "કહ્યું હતું",
+            "બેટરી", "સીપીયુ", "ડિસ્ક", "રેમ", "વર્કફ્લો", "ટ્રેનિંગ", "શીખવ", "ગુજરાતી",
             "શબ્દકોશ", "અર્થ", "મતલબ", "ભાષાંતર", "ડિક્શનરી",
+            "અવાજ", "વોલ્યુમ", "મ્યૂટ", "અનમ્યૂટ", "ગીત", "ગાણું", "yaad", "yad", "shabdkosh", "arth",
             "टास्क", "टाइमर", "मिनट", "याद", "बैटरी", "सीपीयू", "मेमोरी",
             "शब्दकोश", "अर्थ", "मतलब", "अनुवाद", "डिक्शनरी",
         )),
@@ -1593,12 +1604,19 @@ class ToolExecutor:
                 cloud_free_fn=self.cloud_train_fn,
             )
         if name == "export_finetune_dataset":
-            return self.trainer.export_finetune_bundle()
+            return self.trainer.export_finetune_bundle(export_format=str(args.get("format") or "all"))
         if name == "training_status":
             q = str(args.get("query") or "")
             stats = self.trainer.db.get_training_stats()
             matches = self.trainer.retrieve_similar(q, top_k=4) if q.strip() else []
-            return {"ok": True, **stats, "matches": matches}
+            intent_preds = self.trainer.predict_gujarati_intent(q, top_k=3) if q.strip() else []
+            return {
+                "ok": True,
+                **stats,
+                "gujarati_intent_model": self.trainer.get_intent_model_status(),
+                "matches": matches,
+                "intent_predictions": intent_preds,
+            }
         if name == "lookup_dictionary":
             res = self.lexicon.lookup(
                 str(args.get("term") or ""),

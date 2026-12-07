@@ -6,6 +6,7 @@ import {
   Brain,
   Code2,
   Check,
+  Coffee,
   Eye,
   EyeOff,
   FileText,
@@ -45,6 +46,7 @@ import {
   WITTY_IDLE_QUIPS,
   type MascotReaction,
 } from "../shared/kaiHumor";
+import { playKaiSound } from "../shared/kaiSound";
 import {
   applyCompanionPlacement,
   hideCompanionWindow,
@@ -97,7 +99,7 @@ const HOME_SUGGESTIONS = [
     description: "Show KAI what is open and get help fixing the next step.",
     prompt: "Inspect what is currently visible on my screen and tell me the next three steps to fix it.",
     icon: Eye,
-    tone: "violet",
+    tone: "orange",
   },
 ] as const;
 
@@ -146,13 +148,36 @@ export const MainApp: React.FC = () => {
   const [heroReaction, setHeroReaction] = useState<MascotReaction>("none");
   const [heroQuip, setHeroQuip] = useState<string>(() => pickRandomQuip(WITTY_IDLE_QUIPS, 0));
   const [heroPointer, setHeroPointer] = useState<{ x: number; y: number } | null>(null);
+  const [heroCombo, setHeroCombo] = useState(0);
+  const [heroOverdrive, setHeroOverdrive] = useState(false);
   const heroReactionTimer = useRef<number | null>(null);
+  const heroComboTimer = useRef<number | null>(null);
+  const heroOverdriveTimer = useRef<number | null>(null);
 
   const playWithHero = (reaction: MascotReaction, explicitQuip?: string) => {
+    const soundOn = Boolean(settings?.companion.notification_sound ?? true) && !voice?.tts_muted;
+    let nextCombo = heroCombo;
+    if (reaction === "boop" || reaction === "spark") {
+      nextCombo = heroCombo + 1;
+      setHeroCombo(nextCombo);
+      if (heroComboTimer.current) window.clearTimeout(heroComboTimer.current);
+      heroComboTimer.current = window.setTimeout(() => setHeroCombo(0), 3200);
+      if (nextCombo > 0 && nextCombo % 5 === 0) {
+        reaction = "overdrive";
+      }
+    }
+    if (reaction === "overdrive") {
+      setHeroOverdrive(true);
+      if (heroOverdriveTimer.current) window.clearTimeout(heroOverdriveTimer.current);
+      heroOverdriveTimer.current = window.setTimeout(() => setHeroOverdrive(false), 6000);
+    }
     setHeroReaction("none");
     window.requestAnimationFrame(() => setHeroReaction(reaction));
     if (heroReactionTimer.current) window.clearTimeout(heroReactionTimer.current);
     heroReactionTimer.current = window.setTimeout(() => setHeroReaction("none"), 1750);
+    if (reaction !== "none") {
+      playKaiSound(reaction === "chai" ? "treat" : reaction, soundOn, nextCombo || 1);
+    }
     setHeroQuip(
       explicitQuip ??
         (reaction !== "none" ? pickRandomQuip(REACTION_RESPONSES[reaction]) : pickRandomQuip(WITTY_IDLE_QUIPS))
@@ -303,8 +328,6 @@ export const MainApp: React.FC = () => {
       } else if (t === "task_deleted") {
         const delId = String(ev.task_id || "");
         setTasks((prev) => prev.filter((x) => x.id !== delId));
-      } else if (t === "projects_updated") {
-        setProjects(Array.isArray(ev.projects) ? (ev.projects as ProjectItem[]) : []);
       } else if (t === "confirmation_required") {
         const c = ev.confirmation as ConfirmationRequest;
         setPendingConfirmations((prev) => [...prev.filter((x) => x.id !== c.id), c]);
@@ -481,7 +504,7 @@ export const MainApp: React.FC = () => {
     : [];
 
   return (
-    <div className="w-full h-full flex bg-[#0d0e13] text-slate-100 overflow-hidden">
+    <div className="w-full h-full flex bg-[#090B10] text-slate-100 overflow-hidden">
       {/* Sidebar */}
       {sidebarOpen && (
         <aside className="w-60 lg:w-72 shrink-0 h-full bg-[#11141d] border-r border-white/8 flex flex-col">
@@ -749,7 +772,7 @@ export const MainApp: React.FC = () => {
       {/* Main Content Area */}
       <main className="flex-1 h-full flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/8 bg-[#0e1017]/95 flex items-center justify-between gap-2 min-w-0">
+        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/8 bg-[#090B10]/95 flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {!sidebarOpen && (
               <button
@@ -1075,14 +1098,21 @@ export const MainApp: React.FC = () => {
 
                       {/* Interactive Playable Hero Stage */}
                       <div className="relative mt-4 flex flex-col items-center">
-                        <div className="relative rounded-3xl border border-white/10 bg-[#11141d]/90 px-7 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.55)] backdrop-blur-md">
-                        <div className="pointer-events-none absolute inset-0 rounded-3xl bg-[radial-gradient(circle_at_50%_40%,rgba(245,158,11,0.16),transparent_65%)]" />
+                        <div className={`relative rounded-3xl border ${heroOverdrive ? "border-cyan-400/50 shadow-[0_18px_52px_rgba(34,211,238,0.24)]" : "border-white/10 shadow-[0_18px_48px_rgba(0,0,0,0.55)]"} bg-[#11141d]/92 px-7 py-3 backdrop-blur-md transition-all`}>
+                        <div className={`pointer-events-none absolute inset-0 rounded-3xl ${heroOverdrive ? "bg-[radial-gradient(circle_at_50%_40%,rgba(34,211,238,0.2),rgba(245,158,11,0.12)_55%,transparent_72%)]" : "bg-[radial-gradient(circle_at_50%_40%,rgba(245,158,11,0.16),transparent_65%)]"}`} />
+                        {heroCombo > 1 && (
+                          <span className="absolute top-2.5 right-3 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-[10px] font-bold text-amber-200 tabular-nums">
+                            x{heroCombo}
+                          </span>
+                        )}
                         <KaiMascotCanvas
                           state={companion.state}
-                          size={108}
+                          size={112}
                           intensity="lively"
                           micLevel={micLevel}
                           reaction={heroReaction}
+                          overdrive={heroOverdrive}
+                          combo={heroCombo}
                           pointerNorm={heroPointer}
                           interactive
                           onInteract={(kind) => playWithHero(kind)}
@@ -1110,16 +1140,22 @@ export const MainApp: React.FC = () => {
                           <Music className="w-3 h-3 text-cyan-300" /> Dance
                         </button>
                         <button
-                          onClick={() => playWithHero("spark")}
+                          onClick={() => playWithHero("chai")}
                           className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
                         >
-                          <Zap className="w-3 h-3 text-amber-300" /> Spark
+                          <Coffee className="w-3 h-3 text-amber-300" /> Chai
                         </button>
                         <button
                           onClick={() => playWithHero("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
                           className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
                         >
                           <Laugh className="w-3 h-3 text-emerald-300" /> Joke
+                        </button>
+                        <button
+                          onClick={() => playWithHero("overdrive")}
+                          className="px-2.5 py-1 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 text-[11px] text-cyan-200 flex items-center gap-1 transition"
+                        >
+                          <Zap className="w-3 h-3 text-cyan-300" /> Overdrive
                         </button>
                         </div>
                       </div>
@@ -1148,7 +1184,7 @@ export const MainApp: React.FC = () => {
                                 ? "text-cyan-300 bg-cyan-400/10 border-cyan-300/20 group-hover:border-cyan-300/50"
                                 : suggestion.tone === "emerald"
                                   ? "text-emerald-300 bg-emerald-400/10 border-emerald-300/20 group-hover:border-emerald-300/50"
-                                  : "text-violet-300 bg-violet-400/10 border-violet-300/20 group-hover:border-violet-300/50";
+                                  : "text-orange-300 bg-orange-500/10 border-orange-400/20 group-hover:border-orange-400/50";
                           return (
                             <button
                               key={suggestion.title}

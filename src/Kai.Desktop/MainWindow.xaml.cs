@@ -57,8 +57,11 @@ public partial class MainWindow : Window
         Top = SystemParameters.WorkArea.Bottom - Height - 20;
         _ = LoadActivityAsync();
         _ = LoadPermissionsAsync();
-        StartListening();
-        Pet.SetListening(true);
+        // Keep Hey Kai microphone listening opt-in; user enables it explicitly via Listen button.
+        ListenButton.Content = "Listen";
+        StatusText.Text = "Ready";
+        _trayIcon.Text = "KAI · ready";
+        Pet.SetListening(false);
     }
 
     private async Task LoadPermissionsAsync()

@@ -29,6 +29,42 @@ from .wake_word import WakeWordGate
 
 _ORIG_HTTPX_CLIENT = httpx.AsyncClient
 
+_ECHO_WORD_RE = re.compile(r"[\u0A80-\u0AFF]{2,}|[\u0900-\u097F]{2,}|[a-z0-9]{3,}")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_GUJARATI_RE = re.compile(r"[\u0A80-\u0AFF]")
+_FOREIGN_SCRIPT_RE = re.compile(
+    r"[\u0370-\u03FF"  # Greek
+    r"\u0400-\u04FF"  # Cyrillic
+    r"\u0590-\u05FF"  # Hebrew
+    r"\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF"  # Arabic / Urdu / Persian
+    r"\u0980-\u09FF"  # Bengali
+    r"\u0A00-\u0A7F"  # Gurmukhi
+    r"\u0B00-\u0B7F"  # Oriya
+    r"\u0B80-\u0BFF"  # Tamil
+    r"\u0C00-\u0C7F"  # Telugu
+    r"\u0C80-\u0CFF"  # Kannada
+    r"\u0D00-\u0D7F"  # Malayalam
+    r"\u0D80-\u0DFF"  # Sinhala
+    r"\u0E00-\u0E7F"  # Thai
+    r"\u1100-\u11FF\uAC00-\uD7AF"  # Hangul
+    r"\u3040-\u30FF\u4E00-\u9FFF]"  # Japanese Kana & CJK
+)
+_IMPOSSIBLE_BIGRAM_RE = re.compile(
+    r"(?:(?<![fl])fh|qx|xq|qz|zq|zx|xz|jx|xj|jq|qj|vq|qv|vw|wv|fv|vf|"
+    r"bx|xb|fx|xf|gx|xg|hx|kx|xk|wx|xw|zf|fz|zj|jz|zk|kz|zv|vz|zw|wz|"
+    r"wq|qw|jf|fj|jg|gj|fq|qf|pq|qp|bq|qb|dq|qd|gq|qg|mq|qm|nq|qn|tq|qt|yq|qy)"
+)
+_KNOWN_TECH_AND_GUJLISH_WORDS = frozenset({
+    "whatsapp", "discord", "telegram", "slack", "chatgpt", "antigravity",
+    "youtube", "chrome", "firefox", "vscode", "github", "gitlab", "android",
+    "windows", "powershell", "terminal", "notepad", "calculator", "explorer",
+    "haxiontech", "needora", "dharm", "dharmo", "jarvis", "jarvus",
+    "mummy", "mummi", "papa", "khol", "kholo", "kholi", "bandh", "mokal",
+    "moklo", "mokli", "batav", "batavo", "shodh", "shodho", "kemcho",
+    "namaste", "fastapi", "python", "typescript", "javascript", "screenshot",
+    "clipboard", "microsoft", "workflow", "benchmark", "strength", "strengths",
+})
+
 
 def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int = 16000) -> np.ndarray:
     if src_rate == dst_rate or samples.size == 0 or src_rate <= 0:
@@ -134,7 +170,7 @@ class VoiceEngine:
         self._tts_ended_at = 0.0
         self._speech_epoch = 0
         self._speech_lock = threading.Lock()
-        self._tts_text_q: queue.Queue[tuple[int, str]] = queue.Queue()
+        self._tts_text_q: queue.Queue[tuple[int, str, str]] = queue.Queue()
         self._tts_audio_q: queue.Queue[tuple[int, Path, bool]] = queue.Queue()
         self._mci_alias: str | None = None
         self._tts_workers_started = False
@@ -189,6 +225,7 @@ class VoiceEngine:
         s = self.db.get_settings().voice
         return {
             "background_listening": s.background_listening,
+            "auto_start_wake_word": s.auto_start_wake_word,
             "live_voice": self._live_voice,
             "mic_active": self._mic_active,
             "is_awake": self.gate.is_awake or self._live_voice,
@@ -196,8 +233,11 @@ class VoiceEngine:
             "ptt_active": self._ptt_active,
             "tts_muted": s.tts_muted,
             "speak_text_replies": s.speak_text_replies,
+            "summarize_long_speech": s.summarize_long_speech,
             "tts_voice": s.tts_voice,
+            "gujarati_tts_voice": s.gujarati_tts_voice,
             "tts_speed": s.tts_speed,
+            "stt_language": s.stt_language,
             "wake_word_enabled": s.wake_word_enabled,
             "wake_word_sensitivity": s.wake_word_sensitivity,
             "vosk_available": self._vosk_model is not None,
@@ -291,21 +331,39 @@ class VoiceEngine:
 
     async def start_background_listening(self) -> dict[str, Any]:
         """Only starts when user explicitly turns on background listening."""
-        voice_cfg = self.db.get_settings().voice
-        if not voice_cfg.background_listening:
-            settings = self.db.get_settings()
+        settings = self.db.get_settings()
+        if not settings.voice.background_listening:
             settings.voice.background_listening = True
             self.db.save_settings(settings)
+            await self.broadcast(
+                {
+                    "type": "settings_updated",
+                    "settings": settings.model_dump(),
+                    "configured_providers": self.db.list_configured_providers(),
+                }
+            )
         self._ensure_capture_thread()
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
         return self.get_status()
 
-    async def stop_background_listening(self) -> dict[str, Any]:
+    async def stop_background_listening(self, *, persist: bool = True) -> dict[str, Any]:
         self.gate.is_awake = False
         self._follow_up_until = 0.0
         if not self._live_voice:
             self._running = False
             self._mic_active = False
+        if persist:
+            settings = self.db.get_settings()
+            if settings.voice.background_listening:
+                settings.voice.background_listening = False
+                self.db.save_settings(settings)
+                await self.broadcast(
+                    {
+                        "type": "settings_updated",
+                        "settings": settings.model_dump(),
+                        "configured_providers": self.db.list_configured_providers(),
+                    }
+                )
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
         await self.broadcast({"type": "companion_status", "state": "idle", "message": "Listening paused."})
         return self.get_status()
@@ -388,6 +446,12 @@ class VoiceEngine:
 
                     if self._ptt_active:
                         self._ptt_frames.append(chunk)
+                        centered_ptt = chunk.astype(np.float32) - float(np.mean(chunk))
+                        rms_ptt = float(np.sqrt(np.mean(centered_ptt ** 2))) / 32768.0
+                        now_ptt = time.monotonic()
+                        if now_ptt - last_level_emit > 0.07:
+                            self._emit_sync({"type": "mic_level", "level": min(1.0, rms_ptt * 8.0)})
+                            last_level_emit = now_ptt
                         continue
 
                     centered = chunk.astype(np.float32) - float(np.mean(chunk))
@@ -593,6 +657,15 @@ class VoiceEngine:
                 "બંધ કરો", "મેસેજ મોકલો", "હાય", "હેલો", "સ્ક્રીનશોટ", "બેટરી ચેક કરો",
             ]
             prefix = "ગુજરાતી આદેશો: "
+        elif lang_low == "gu_en":
+            # Bilingual Gujarati + English/Gujlish prompt with ZERO Devanagari characters
+            core = [
+                "Hey KAI", "હે કાય", "કેમ છો", "WhatsApp", "વોટ્સએપ", "Chrome", "ક્રોમ",
+                "Discord", "ChatGPT", "Antigravity", "VS Code", "YouTube", "Mom", "મમ્મી",
+                "પપ્પા", "open", "ખોલો", "ખોલી દે", "બંધ કરો", "મોકલો", "ચેક કરો",
+                "volume", "screenshot", "timer",
+            ]
+            prefix = "Gujarati & English commands: "
         elif lang_low == "hi":
             core = [
                 "हे काई", "नमस्ते", "व्हाट्सएप", "क्रोम", "डिस्कॉर्ड", "चैटजीपीटी",
@@ -607,9 +680,13 @@ class VoiceEngine:
             ]
             prefix = "Commands (EN/HI/GU): "
         vocab: list[str] = []
+        strip_devanagari = lang_low in ("gu", "gu_en")
         for item in [*core, *projects[:8], *contacts[:8]]:
-            if item and item not in vocab:
-                vocab.append(item)
+            if not item or item in vocab:
+                continue
+            if strip_devanagari and _DEVANAGARI_RE.search(item):
+                continue
+            vocab.append(item)
         return (prefix + ", ".join(vocab))[:320]
 
     @staticmethod
@@ -633,7 +710,117 @@ class VoiceEngine:
                     return ""
         return text
 
-    def _repair_output_text(self, text: str) -> str:
+    def _is_gibberish_ascii_word(self, token: str, known_words: set[str]) -> bool:
+        low = token.lower()
+        if len(low) < 4 or low in known_words:
+            return False
+        if self.lexicon.is_known_vocab(low, "en") > 0:
+            return False
+        if not re.search(r"[aeiouy]", low) and not (token.isupper() and len(token) <= 6):
+            return True
+        base = low[:-1] if (len(low) > 5 and low.endswith("s")) else low
+        if re.search(r"[^aeiouy]{5,}", base):
+            return True
+        if re.search(r"(.)\1\1", low):
+            return True
+        if _IMPOSSIBLE_BIGRAM_RE.search(low):
+            return True
+        score = 0
+        if "wu" in low:
+            score += 1
+        if "uw" in low:
+            score += 1
+        if re.search(r"(?<!l)fw|wf", low):
+            score += 1
+        if re.search(r"[aeiou]{4,}", low) and "queue" not in low:
+            score += 1
+        if re.search(r"q(?![u])", low[:-1]):
+            score += 1
+        if len(low) >= 8 and len(set(low)) <= 3:
+            score += 2
+        if len(low) >= 6:
+            cons_ratio = sum(1 for ch in low if ch not in "aeiouy") / float(len(low))
+            if cons_ratio >= 0.80:
+                score += 1
+            if cons_ratio >= 0.84:
+                score += 1
+        return score >= 2
+
+    def _is_suspicious_stt_output(
+        self,
+        text: str,
+        *,
+        target_lang: str = "auto",
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        """Detect foreign-script drift, Devanagari bleed in Gujarati mode, low logprob, or consonant-soup gibberish."""
+        clean = (text or "").strip()
+        if not clean:
+            return True
+        lang = (target_lang or "auto").strip().lower()
+        if _FOREIGN_SCRIPT_RE.search(clean):
+            return True
+        if lang in ("gu", "gu_en") and _DEVANAGARI_RE.search(clean):
+            return True
+        if lang == "hi" and _GUJARATI_RE.search(clean):
+            return True
+
+        if isinstance(payload, dict):
+            segments = payload.get("segments")
+            if isinstance(segments, list) and segments:
+                logprobs = [
+                    float(seg["avg_logprob"])
+                    for seg in segments
+                    if isinstance(seg, dict) and seg.get("avg_logprob") is not None
+                ]
+                if logprobs and (sum(logprobs) / len(logprobs)) <= -1.10:
+                    return True
+
+        ascii_tokens = re.findall(r"[A-Za-z]+", clean)
+        if ascii_tokens:
+            projects, contacts = self._get_glossary_lists()
+            known_words = set(_KNOWN_TECH_AND_GUJLISH_WORDS)
+            for item in (*projects, *contacts):
+                for part in re.findall(r"[A-Za-z]+", item):
+                    known_words.add(part.lower())
+            if any(self._is_gibberish_ascii_word(tok, known_words) for tok in ascii_tokens):
+                return True
+        return False
+
+    async def _transcribe_google_sr(self, audio: np.ndarray, *, language: str = "gu-IN", timeout: float = 8.0) -> str:
+        """Zero-key Google SpeechRecognition fallback/verification for Gujarati, Hindi, and Indian English."""
+        if audio is None or getattr(audio, "size", 0) == 0:
+            return ""
+        conditioned = _condition_audio_for_stt(audio, self.SAMPLE_RATE)
+        if conditioned.size == 0:
+            return ""
+
+        def _run_sr() -> str:
+            try:
+                import speech_recognition as sr  # type: ignore
+            except ImportError:
+                return ""
+            try:
+                recognizer = sr.Recognizer()
+                try:
+                    if getattr(recognizer, "operation_timeout", None) is None:
+                        recognizer.operation_timeout = 6.0
+                except Exception:
+                    pass
+                audio_data = sr.AudioData(conditioned.tobytes(), self.SAMPLE_RATE, 2)
+                recognized = recognizer.recognize_google(audio_data, language=language)
+                return str(recognized or "").strip()
+            except (sr.UnknownValueError, sr.RequestError):
+                return ""
+            except Exception:
+                return ""
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_run_sr), timeout=timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            return ""
+
+    def _repair_output_text(self, text: str, *, target_lang: str = "auto") -> str:
         projects, contacts = self._get_glossary_lists()
         apps = ["Discord", "WhatsApp", "Telegram", "Slack", "Microsoft Teams", "ChatGPT", "Antigravity", "VS Code", "Android Studio", "File Explorer"]
         return repair_transcript(
@@ -641,80 +828,180 @@ class VoiceEngine:
             projects=projects,
             contacts_and_facts=[*contacts, *apps],
             known_word_freq=self.lexicon.is_known_vocab,
+            target_lang=target_lang,
         )
 
-    async def transcribe_audio(self, audio: np.ndarray) -> str:
-        voice_cfg = self.db.get_settings().voice
-        mode = voice_cfg.stt_engine
-        lang = str(getattr(voice_cfg, "stt_language", "en") or "en").strip().lower()
-
-        # 1. Local Vosk if model is installed
-        if mode == "vosk" and self._vosk_model is not None:
-            txt = await asyncio.to_thread(self._transcribe_vosk, audio)
-            if txt:
-                return self._repair_output_text(txt)
-
-        # 2. Groq Whisper (whisper-large-v3 first for highest accuracy, turbo fallback on error)
-        groq_key = self.db.get_api_key("groq")
-        if mode in ("groq", "auto") and groq_key:
-            wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
-            prompt = self._build_whisper_prompt(lang)
-            for model_name in ("whisper-large-v3", "whisper-large-v3-turbo"):
-                try:
-                    data: dict[str, Any] = {
-                        "model": model_name,
-                        "prompt": prompt,
-                        "temperature": "0",
-                        "response_format": "verbose_json",
-                    }
-                    if lang and lang != "auto":
-                        data["language"] = lang
-                    resp = await self._post_stt(
-                        "https://api.groq.com/openai/v1/audio/transcriptions",
-                        headers={"Authorization": f"Bearer {groq_key}"},
-                        files={"file": ("audio.wav", wav_bytes, "audio/wav")},
-                        data=data,
-                    )
-                    if resp.status_code == 200:
-                        text = self._extract_verified_whisper_text(resp.json(), audio_samples=len(audio), sample_rate=self.SAMPLE_RATE)
-                        return self._repair_output_text(text) if text else ""
-                except Exception:
-                    continue
-
-        # 2b. OpenAI Whisper fallback when OpenAI key is configured and Groq wasn't used
-        openai_key = self.db.get_api_key("openai")
-        if mode == "auto" and openai_key:
+    async def _call_whisper_models(
+        self,
+        url: str,
+        *,
+        api_key: str,
+        wav_bytes: bytes,
+        prompt: str,
+        whisper_lang: str,
+        models: tuple[str, ...],
+        audio_samples: int,
+    ) -> tuple[str, dict[str, Any] | None, str]:
+        for model_name in models:
             try:
-                wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
-                data = {
-                    "model": "whisper-1",
-                    "prompt": self._build_whisper_prompt(lang),
+                data: dict[str, Any] = {
+                    "model": model_name,
+                    "prompt": prompt,
                     "temperature": "0",
                     "response_format": "verbose_json",
                 }
-                if lang and lang != "auto":
-                    data["language"] = lang
+                if whisper_lang:
+                    data["language"] = whisper_lang
                 resp = await self._post_stt(
-                    "https://api.openai.com/v1/audio/transcriptions",
-                    headers={"Authorization": f"Bearer {openai_key}"},
+                    url,
+                    headers={"Authorization": f"Bearer {api_key}"},
                     files={"file": ("audio.wav", wav_bytes, "audio/wav")},
                     data=data,
                 )
                 if resp.status_code == 200:
-                    text = self._extract_verified_whisper_text(resp.json(), audio_samples=len(audio), sample_rate=self.SAMPLE_RATE)
-                    return self._repair_output_text(text) if text else ""
+                    payload = resp.json()
+                    text = self._extract_verified_whisper_text(
+                        payload,
+                        audio_samples=audio_samples,
+                        sample_rate=self.SAMPLE_RATE,
+                    )
+                    return text, payload, model_name
             except Exception:
-                pass
+                continue
+        return "", None, ""
 
-        # 3. Local Vosk auto fallback
-        if self._vosk_model is not None:
+    async def transcribe_audio(self, audio: np.ndarray) -> str:
+        voice_cfg = self.db.get_settings().voice
+        mode = voice_cfg.stt_engine
+        lang = str(getattr(voice_cfg, "stt_language", "auto") or "auto").strip().lower()
+
+        # 1. Local Vosk if explicitly selected and installed
+        if mode == "vosk" and self._vosk_model is not None:
             txt = await asyncio.to_thread(self._transcribe_vosk, audio)
-            if txt:
-                return self._repair_output_text(txt)
+            if txt and not self._is_suspicious_stt_output(txt, target_lang=lang):
+                return self._repair_output_text(txt, target_lang=lang)
 
-        # 4. Windows System.Speech offline fallback
+        groq_key = self.db.get_api_key("groq")
+        openai_key = self.db.get_api_key("openai")
+        wav_bytes: bytes | None = None
+        devanagari_bleed_fallback = ""
+
+        # Map 'gu_en' to ISO-639-1 'gu' for Whisper; omit 'language' for 'auto'
+        whisper_lang = "gu" if lang == "gu_en" else ("" if lang == "auto" else lang)
+
+        # 2. Groq Whisper (whisper-large-v3 first, turbo fallback on HTTP/network error)
+        whisper_attempted = False
+        initial_used_model = ""
+        if mode in ("groq", "auto") and groq_key:
+            whisper_attempted = True
+            wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
+            text, payload, used_model = await self._call_whisper_models(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                api_key=groq_key,
+                wav_bytes=wav_bytes,
+                prompt=self._build_whisper_prompt(lang),
+                whisper_lang=whisper_lang,
+                models=("whisper-large-v3", "whisper-large-v3-turbo"),
+                audio_samples=len(audio),
+            )
+            initial_used_model = used_model
+            if text and not self._is_suspicious_stt_output(text, target_lang=lang, payload=payload):
+                return self._repair_output_text(text, target_lang=lang)
+            if text and lang in ("gu", "gu_en") and _DEVANAGARI_RE.search(text) and not _FOREIGN_SCRIPT_RE.search(text):
+                devanagari_bleed_fallback = text
+
+        # 2b. OpenAI Whisper fallback when OpenAI key is configured and Groq wasn't used or failed
+        if mode == "auto" and openai_key and not initial_used_model:
+            whisper_attempted = True
+            if wav_bytes is None:
+                wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
+            text, payload, used_model = await self._call_whisper_models(
+                "https://api.openai.com/v1/audio/transcriptions",
+                api_key=openai_key,
+                wav_bytes=wav_bytes,
+                prompt=self._build_whisper_prompt(lang),
+                whisper_lang=whisper_lang,
+                models=("whisper-1",),
+                audio_samples=len(audio),
+            )
+            if text and not self._is_suspicious_stt_output(text, target_lang=lang, payload=payload):
+                return self._repair_output_text(text, target_lang=lang)
+            if text and lang in ("gu", "gu_en") and _DEVANAGARI_RE.search(text) and not _FOREIGN_SCRIPT_RE.search(text):
+                devanagari_bleed_fallback = text
+
+        # 2c. Automatic Gujarati Whisper retry when Whisper output was empty/suspicious for gu/gu_en/auto
+        if whisper_attempted and lang in ("auto", "gu_en", "gu"):
+            if wav_bytes is None:
+                wav_bytes = _pcm_to_wav_bytes(audio, self.SAMPLE_RATE)
+            gu_prompt = self._build_whisper_prompt("gu")
+            retry_target = "gu" if lang in ("gu", "gu_en") else lang
+            if mode in ("groq", "auto") and groq_key:
+                retry_models = (
+                    ("whisper-large-v3-turbo",)
+                    if (lang == "gu" and initial_used_model == "whisper-large-v3")
+                    else ("whisper-large-v3", "whisper-large-v3-turbo")
+                )
+                r_text, r_payload, _ = await self._call_whisper_models(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    api_key=groq_key,
+                    wav_bytes=wav_bytes,
+                    prompt=gu_prompt,
+                    whisper_lang="gu",
+                    models=retry_models,
+                    audio_samples=len(audio),
+                )
+                if r_text and not self._is_suspicious_stt_output(r_text, target_lang=retry_target, payload=r_payload):
+                    return self._repair_output_text(r_text, target_lang=retry_target)
+                if r_text and lang in ("gu", "gu_en") and _DEVANAGARI_RE.search(r_text) and not _FOREIGN_SCRIPT_RE.search(r_text):
+                    devanagari_bleed_fallback = devanagari_bleed_fallback or r_text
+            if mode == "auto" and openai_key:
+                r_text, r_payload, _ = await self._call_whisper_models(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    api_key=openai_key,
+                    wav_bytes=wav_bytes,
+                    prompt=gu_prompt,
+                    whisper_lang="gu",
+                    models=("whisper-1",),
+                    audio_samples=len(audio),
+                )
+                if r_text and not self._is_suspicious_stt_output(r_text, target_lang=retry_target, payload=r_payload):
+                    return self._repair_output_text(r_text, target_lang=retry_target)
+                if r_text and lang in ("gu", "gu_en") and _DEVANAGARI_RE.search(r_text) and not _FOREIGN_SCRIPT_RE.search(r_text):
+                    devanagari_bleed_fallback = devanagari_bleed_fallback or r_text
+
+        # 3. Google SpeechRecognition zero-key / fallback STT (gu-IN / hi-IN / en-IN)
+        if mode in ("auto", "groq", "vosk"):
+            if lang == "gu":
+                sr_locales: tuple[str, ...] = ("gu-IN",)
+            elif lang == "gu_en":
+                sr_locales = ("gu-IN", "en-IN")
+            elif lang == "hi":
+                sr_locales = ("hi-IN",)
+            elif lang == "en":
+                sr_locales = ("en-IN",)
+            else:
+                sr_locales = ("gu-IN", "hi-IN", "en-IN")
+
+            for locale in sr_locales:
+                sr_txt = await self._transcribe_google_sr(audio, language=locale)
+                if sr_txt and not self._is_suspicious_stt_output(sr_txt, target_lang=lang):
+                    return self._repair_output_text(sr_txt, target_lang=lang)
+
+        # 4. Local Vosk auto fallback
+        if self._vosk_model is not None and mode != "vosk":
+            txt = await asyncio.to_thread(self._transcribe_vosk, audio)
+            if txt and not self._is_suspicious_stt_output(txt, target_lang=lang):
+                return self._repair_output_text(txt, target_lang=lang)
+
+        # 5. Windows System.Speech offline fallback
         sapi_txt = await asyncio.to_thread(self._transcribe_windows_sapi, audio)
-        return self._repair_output_text(sapi_txt) if sapi_txt else ""
+        if sapi_txt and not self._is_suspicious_stt_output(sapi_txt, target_lang=lang):
+            return self._repair_output_text(sapi_txt, target_lang=lang)
+
+        # 6. Last-resort Devanagari-to-Gujarati bleed recovery when offline in Gujarati mode
+        if devanagari_bleed_fallback:
+            return self._repair_output_text(devanagari_bleed_fallback, target_lang=lang)
+        return ""
 
     def _transcribe_vosk(self, audio: np.ndarray) -> str:
         if self._vosk_model is None:
@@ -768,7 +1055,7 @@ class VoiceEngine:
 
     def _is_tts_self_echo(self, transcript: str) -> bool:
         """Drop accidental mic captures of KAI's own recent TTS speaker playback."""
-        words = set(re.findall(r"[a-z0-9]{3,}", (transcript or "").lower()))
+        words = set(_ECHO_WORD_RE.findall((transcript or "").lower()))
         if not words:
             return False
         now = time.monotonic()
@@ -778,7 +1065,7 @@ class VoiceEngine:
                 continue
             if len(t_clean) >= 12 and t_clean in spoken:
                 return True
-            s_words = set(re.findall(r"[a-z0-9]{3,}", spoken))
+            s_words = set(_ECHO_WORD_RE.findall(spoken))
             if not s_words:
                 continue
             overlap = len(words & s_words) / max(1, len(words))
@@ -786,7 +1073,7 @@ class VoiceEngine:
                 return True
         return False
 
-    def enqueue_speech(self, text: str, epoch: int | None = None) -> None:
+    def enqueue_speech(self, text: str, epoch: int | None = None, *, lang_hint: str = "") -> None:
         cfg = self.db.get_settings().voice
         if not cfg.tts_enabled or cfg.tts_muted or not text.strip():
             return
@@ -795,14 +1082,14 @@ class VoiceEngine:
             if target_epoch != self._speech_epoch:
                 return
         self._recent_tts.append((time.monotonic(), re.sub(r"\s+", " ", text.lower().strip())))
-        self._tts_text_q.put((target_epoch, text.strip()))
+        self._tts_text_q.put((target_epoch, text.strip(), lang_hint))
 
-    async def speak(self, text: str) -> None:
+    async def speak(self, text: str, *, lang_hint: str = "") -> None:
         cfg = self.db.get_settings().voice
         if not cfg.tts_enabled or cfg.tts_muted or not text.strip():
             return
         epoch = self.begin_speech_turn()
-        self.enqueue_speech(text, epoch=epoch)
+        self.enqueue_speech(text, epoch=epoch, lang_hint=lang_hint)
 
     def stop_speaking(self) -> None:
         with self._speech_lock:
@@ -833,10 +1120,20 @@ class VoiceEngine:
             pass
 
     @staticmethod
-    def _pick_voice_for_text(text: str, configured_voice: str) -> str:
+    def _pick_voice_for_text(
+        text: str,
+        configured_voice: str,
+        lang_hint: str = "",
+        gujarati_voice: str = "gu-IN-DhwaniNeural",
+    ) -> str:
+        gu_voice = gujarati_voice if (gujarati_voice or "").startswith("gu-IN-") else "gu-IN-DhwaniNeural"
         if re.search(r"[\u0A80-\u0AFF]", text or ""):
-            return configured_voice if configured_voice.startswith("gu-IN-") else "gu-IN-DhwaniNeural"
+            return configured_voice if configured_voice.startswith("gu-IN-") else gu_voice
         if re.search(r"[\u0900-\u097F]", text or ""):
+            return configured_voice if configured_voice.startswith("hi-IN-") else "hi-IN-SwaraNeural"
+        if (lang_hint or "").lower() in ("gu", "gujlish"):
+            return configured_voice if configured_voice.startswith("gu-IN-") else gu_voice
+        if (lang_hint or "").lower() in ("hi", "hinglish"):
             return configured_voice if configured_voice.startswith("hi-IN-") else "hi-IN-SwaraNeural"
         return configured_voice
 
@@ -844,13 +1141,21 @@ class VoiceEngine:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         while True:
-            epoch, text = self._tts_text_q.get()
+            epoch, text, lang_hint = self._tts_text_q.get()
             if epoch != self._speech_epoch:
                 continue
             cfg = self.db.get_settings().voice
             if not cfg.tts_enabled or cfg.tts_muted:
                 continue
-            selected_voice = self._pick_voice_for_text(text, cfg.tts_voice)
+            eff_hint = lang_hint or (cfg.stt_language if cfg.stt_language in ("gu", "gu_en") else "")
+            if eff_hint == "gu_en":
+                eff_hint = "gu"
+            selected_voice = self._pick_voice_for_text(
+                text,
+                cfg.tts_voice,
+                lang_hint=eff_hint,
+                gujarati_voice=getattr(cfg, "gujarati_tts_voice", "gu-IN-DhwaniNeural"),
+            )
             out_path: Path | None = None
             is_wav = False
             try:

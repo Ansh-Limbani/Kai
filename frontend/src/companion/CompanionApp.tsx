@@ -5,7 +5,11 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Coffee,
+  Eye,
+  Flame,
   FolderOpen,
+  Gamepad2,
   Heart,
   Laugh,
   Loader2,
@@ -25,12 +29,15 @@ import {
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import {
+  CORNER_IDLE_WHISPERS,
   FUNNY_JOKES_MULTILINGUAL,
   pickRandomQuip,
   REACTION_RESPONSES,
   WITTY_IDLE_QUIPS,
+  type IdleBehavior,
   type MascotReaction,
 } from "../shared/kaiHumor";
+import { playKaiSound } from "../shared/kaiSound";
 import {
   applyCompanionPlacement,
   exitApplication,
@@ -76,21 +83,78 @@ export const CompanionApp: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
   const [bubbleVisible, setBubbleVisible] = useState(true);
   const [mascotReaction, setMascotReaction] = useState<MascotReaction>("none");
+  const [idleBehavior, setIdleBehavior] = useState<IdleBehavior>("none");
+  const [combo, setCombo] = useState(0);
+  const [overdrive, setOverdrive] = useState(false);
+  const [gameActive, setGameActive] = useState(false);
+  const [gameScore, setGameScore] = useState(0);
+  const [bestScore, setBestScore] = useState(() => {
+    try {
+      return Number(window.localStorage.getItem("kai_ember_best") || "0") || 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [embers, setEmbers] = useState<Array<{ id: number; x: number; y: number; cyan: boolean }>>([]);
   const [hoverMascot, setHoverMascot] = useState(false);
   const [pointerNorm, setPointerNorm] = useState<{ x: number; y: number } | null>(null);
   const reactionResetRef = useRef<number | null>(null);
+  const comboResetRef = useRef<number | null>(null);
+  const overdriveResetRef = useRef<number | null>(null);
+  const emberIdRef = useRef(1);
+  const emberRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const gameHudRef = useRef<HTMLDivElement | null>(null);
 
-  const triggerPlayReaction = useCallback((kind: MascotReaction, customText?: string) => {
-    setMascotReaction("none");
-    window.requestAnimationFrame(() => setMascotReaction(kind));
-    if (reactionResetRef.current) window.clearTimeout(reactionResetRef.current);
-    reactionResetRef.current = window.setTimeout(() => setMascotReaction("none"), 1700);
-    const quip =
-      customText ??
-      (kind !== "none" ? pickRandomQuip(REACTION_RESPONSES[kind]) : pickRandomQuip(WITTY_IDLE_QUIPS));
-    setCompanion((prev) => ({ ...prev, message: quip }));
-    setBubbleVisible(true);
-  }, []);
+  const soundAllowed = Boolean(settings?.companion.notification_sound ?? true) && !voice?.tts_muted;
+
+  const activateOverdrive = useCallback(
+    (customText?: string) => {
+      setOverdrive(true);
+      setMascotReaction("none");
+      window.requestAnimationFrame(() => setMascotReaction("overdrive"));
+      if (overdriveResetRef.current) window.clearTimeout(overdriveResetRef.current);
+      overdriveResetRef.current = window.setTimeout(() => setOverdrive(false), 6500);
+      playKaiSound("overdrive", soundAllowed, 6);
+      setCompanion((prev) => ({
+        ...prev,
+        message: customText ?? pickRandomQuip(REACTION_RESPONSES.overdrive),
+      }));
+      setBubbleVisible(true);
+    },
+    [soundAllowed]
+  );
+
+  const triggerPlayReaction = useCallback(
+    (kind: MascotReaction, customText?: string) => {
+      if (kind === "overdrive") {
+        activateOverdrive(customText);
+        return;
+      }
+      const nextCombo = kind === "boop" || kind === "catch" ? combo + 1 : combo;
+      if (kind === "boop" || kind === "catch") {
+        setCombo(nextCombo);
+        if (comboResetRef.current) window.clearTimeout(comboResetRef.current);
+        comboResetRef.current = window.setTimeout(() => setCombo(0), 3200);
+        if (nextCombo > 0 && nextCombo % 5 === 0) {
+          activateOverdrive();
+          return;
+        }
+      }
+      setMascotReaction("none");
+      window.requestAnimationFrame(() => setMascotReaction(kind));
+      if (reactionResetRef.current) window.clearTimeout(reactionResetRef.current);
+      reactionResetRef.current = window.setTimeout(() => setMascotReaction("none"), 1700);
+      if (kind !== "none") {
+        playKaiSound(kind === "chai" ? "treat" : kind, soundAllowed, nextCombo || 1);
+      }
+      const quip =
+        customText ??
+        (kind !== "none" ? pickRandomQuip(REACTION_RESPONSES[kind]) : pickRandomQuip(WITTY_IDLE_QUIPS));
+      setCompanion((prev) => ({ ...prev, message: quip }));
+      setBubbleVisible(true);
+    },
+    [activateOverdrive, combo, soundAllowed]
+  );
 
   const mascotRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -222,36 +286,96 @@ export const CompanionApp: React.FC = () => {
     };
   }, []);
 
-  // Dynamically resize companion window cleanly when mini-panel or context menu opens
+  // Dynamically resize companion window cleanly when mini-panel, context menu, or corner mini-game opens
   useEffect(() => {
     const mascotSize = settings?.companion.size ?? 88;
-    const w = panelOpen ? 460 : Math.max(420, mascotSize + 340);
-    const h = panelOpen ? 540 : contextMenuOpen ? 360 : Math.max(210, mascotSize + 120);
+    const w = panelOpen ? 460 : Math.max(430, mascotSize + 350);
+    const h = panelOpen ? 540 : contextMenuOpen ? 360 : gameActive ? 310 : Math.max(225, mascotSize + 135);
     void resizeCompanionWindow(w, h);
-  }, [panelOpen, contextMenuOpen, settings?.companion.size]);
+  }, [panelOpen, contextMenuOpen, gameActive, settings?.companion.size]);
+
+  // Cozy living corner behaviors when KAI sits still in the corner
+  useEffect(() => {
+    if (companion.state !== "idle" || panelOpen || gameActive) {
+      setIdleBehavior("none");
+      return;
+    }
+    const behaviors: IdleBehavior[] = ["chai", "none", "juggle", "peek", "stretch", "none"];
+    let idx = 0;
+    const id = window.setInterval(() => {
+      idx = (idx + 1) % behaviors.length;
+      const next = behaviors[idx];
+      setIdleBehavior(next);
+      if (next !== "none" && !hoverMascot) {
+        setCompanion((prev) => (prev.state === "idle" ? { ...prev, message: pickRandomQuip(CORNER_IDLE_WHISPERS[next]) } : prev));
+      }
+    }, 16_000);
+    return () => window.clearInterval(id);
+  }, [companion.state, panelOpen, gameActive, hoverMascot]);
+
+  // Ember Catch mini-game spawner inside transparent corner overlay
+  useEffect(() => {
+    if (!gameActive || panelOpen) {
+      setEmbers([]);
+      return;
+    }
+    const spawn = () => {
+      const id = emberIdRef.current++;
+      const x = 18 + Math.round(Math.random() * 240);
+      const y = 16 + Math.round(Math.random() * 110);
+      setEmbers((prev) => [...prev.slice(-2), { id, x, y, cyan: Math.random() > 0.7 }]);
+      window.setTimeout(() => {
+        setEmbers((prev) => prev.filter((em) => em.id !== id));
+      }, 2800);
+    };
+    spawn();
+    const id = window.setInterval(spawn, 1050);
+    return () => window.clearInterval(id);
+  }, [gameActive, panelOpen]);
+
+  const catchEmber = (id: number, cyan: boolean) => {
+    setEmbers((prev) => prev.filter((e) => e.id !== id));
+    const nextScore = gameScore + (cyan ? 3 : 1);
+    setGameScore(nextScore);
+    if (nextScore > bestScore) {
+      setBestScore(nextScore);
+      try {
+        window.localStorage.setItem("kai_ember_best", String(nextScore));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    triggerPlayReaction("catch", cyan ? "Cyan Turbo Ember! +3 ⚡" : undefined);
+  };
 
   // Gently enter sleeping state after prolonged inactivity when idle
   useEffect(() => {
     if (idleSleepTimer.current) window.clearTimeout(idleSleepTimer.current);
-    if (companion.state === "idle" && !panelOpen) {
+    if (companion.state === "idle" && !panelOpen && !gameActive) {
       idleSleepTimer.current = window.setTimeout(() => {
-        setCompanion((prev) => (prev.state === "idle" ? { ...prev, state: "sleeping", message: "Standing by..." } : prev));
-      }, 90_000);
+        setCompanion((prev) => (prev.state === "idle" ? { ...prev, state: "sleeping", message: "Power-napping in the corner..." } : prev));
+      }, 110_000);
     }
     return () => {
       if (idleSleepTimer.current) window.clearTimeout(idleSleepTimer.current);
     };
-  }, [companion.state, panelOpen]);
+  }, [companion.state, panelOpen, gameActive]);
 
   // Keep hit-rects synced to Rust so transparent areas stay 100% click-through!
   const syncHitRects = useCallback(() => {
     const rects: HitRect[] = [];
-    for (const ref of [mascotRef, bubbleRef, panelRef, menuRef]) {
+    for (const ref of [mascotRef, bubbleRef, panelRef, menuRef, gameHudRef]) {
       const el = ref.current;
       if (!el) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+      }
+    }
+    for (const el of emberRefs.current.values()) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        rects.push({ x: r.left - 4, y: r.top - 4, width: r.width + 8, height: r.height + 8 });
       }
     }
     void setCompanionHitRects(rects, isDragging || panelOpen || contextMenuOpen);
@@ -260,15 +384,15 @@ export const CompanionApp: React.FC = () => {
   useEffect(() => {
     syncHitRects();
     const ro = new ResizeObserver(() => syncHitRects());
-    for (const ref of [mascotRef, bubbleRef, panelRef, menuRef]) {
+    for (const ref of [mascotRef, bubbleRef, panelRef, menuRef, gameHudRef]) {
       if (ref.current) ro.observe(ref.current);
     }
-    const id = window.setInterval(syncHitRects, 250);
+    const id = window.setInterval(syncHitRects, 200);
     return () => {
       ro.disconnect();
       window.clearInterval(id);
     };
-  }, [syncHitRects, bubbleVisible, companion.message, panelOpen, contextMenuOpen, pendingConf]);
+  }, [syncHitRects, bubbleVisible, companion.message, panelOpen, contextMenuOpen, pendingConf, gameActive, embers.length, hoverMascot]);
 
   // Auto-fade transient idle/success status bubble gently after 8 seconds unless listening/working/open
   useEffect(() => {
@@ -734,6 +858,52 @@ export const CompanionApp: React.FC = () => {
         </div>
       )}
 
+      {/* Ember Catch Corner Mini-Game Arena */}
+      {gameActive && !panelOpen && (
+        <div className="pointer-events-none absolute inset-x-3 top-2 bottom-28">
+          <div
+            ref={gameHudRef}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0f121a]/92 backdrop-blur-xl border border-amber-400/30 shadow-lg text-[11px]"
+          >
+            <Flame className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+            <span className="font-semibold text-amber-200 tabular-nums">Score {gameScore}</span>
+            <span className="text-slate-400 tabular-nums">Best {bestScore}</span>
+            {combo > 1 && <span className="text-cyan-300 font-bold tabular-nums">x{combo}</span>}
+            <button
+              onClick={() => {
+                setGameActive(false);
+                setEmbers([]);
+              }}
+              title="Close Ember Catch"
+              className="p-0.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+          {embers.map((em) => (
+            <button
+              key={em.id}
+              ref={(el) => {
+                if (el) emberRefs.current.set(em.id, el);
+                else emberRefs.current.delete(em.id);
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => catchEmber(em.id, em.cyan)}
+              style={{ left: `${em.x}px`, top: `${em.y}px` }}
+              title={em.cyan ? "Catch Cyan Ember (+3)" : "Catch Solar Ember (+1)"}
+              className={`pointer-events-auto absolute w-7 h-7 rounded-full flex items-center justify-center transition-transform hover:scale-125 active:scale-90 kai-float ${
+                em.cyan
+                  ? "bg-cyan-400/25 border border-cyan-300/80 shadow-[0_0_16px_rgba(34,211,238,0.8)] text-cyan-200"
+                  : "bg-amber-400/25 border border-amber-300/80 shadow-[0_0_16px_rgba(245,158,11,0.85)] text-amber-200"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Floating Status Bubble + Mascot Anchor Row */}
       <div className="flex flex-col items-end gap-2">
         {(settings?.companion.show_status_bubble ?? true) && Boolean(companion.message) && (
@@ -742,7 +912,9 @@ export const CompanionApp: React.FC = () => {
             onClick={() => {
               if (showBubble) setPanelOpen(true);
             }}
-            className={`max-w-[360px] px-4 py-2.5 rounded-full bg-[#1a1b21]/92 backdrop-blur-md border border-white/14 shadow-[0_10px_30px_rgba(0,0,0,0.48)] flex items-center gap-2.5 transition-all duration-200 ${
+            className={`max-w-[360px] px-4 py-2.5 rounded-full bg-[#11141d]/92 backdrop-blur-xl border ${
+              overdrive ? "border-cyan-400/50 shadow-[0_10px_30px_rgba(34,211,238,0.28)]" : "border-white/12 shadow-[0_10px_30px_rgba(0,0,0,0.48)]"
+            } flex items-center gap-2.5 transition-all duration-200 ${
               showBubble
                 ? "pointer-events-auto opacity-100 translate-y-0 scale-100 cursor-pointer hover:border-amber-400/45"
                 : "pointer-events-none opacity-0 translate-y-2 scale-95"
@@ -751,11 +923,12 @@ export const CompanionApp: React.FC = () => {
             {bubbleIcon}
             <div className="text-[12.5px] leading-snug text-slate-100">
               <span className="font-semibold text-white">KAI</span>
+              {overdrive && <span className="ml-1.5 px-1.5 py-0.2 rounded bg-cyan-400/20 text-cyan-300 text-[9.5px] font-bold">OVERDRIVE</span>}
               <span className="mx-1.5 text-slate-500">•</span>
               <span className="text-slate-200">{companion.message}</span>
             </div>
             {typeof companion.progress === "number" && companion.task_status === "in_progress" && (
-              <span className="text-[10px] font-semibold text-amber-300 shrink-0">{companion.progress}%</span>
+              <span className="text-[10px] font-semibold text-amber-300 shrink-0 tabular-nums">{companion.progress}%</span>
             )}
           </div>
         )}
@@ -781,14 +954,15 @@ export const CompanionApp: React.FC = () => {
           {hoverMascot && !panelOpen && (
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="kai-animate-in flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#11141d]/92 backdrop-blur-md border border-amber-400/25 shadow-lg"
+              className="kai-animate-in flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-[#0f121a]/94 backdrop-blur-xl border border-amber-400/30 shadow-xl"
             >
               <button
                 onClick={() => triggerPlayReaction("boop")}
-                title="Boop KAI"
-                className="p-1 rounded-full hover:bg-amber-500/25 text-amber-300 transition"
+                title="Boop KAI (5x for Overdrive!)"
+                className="p-1 rounded-full hover:bg-amber-500/25 text-amber-300 transition flex items-center gap-0.5"
               >
                 <Heart className="w-3 h-3" />
+                {combo > 1 && <span className="text-[9px] font-bold text-amber-200 tabular-nums">x{combo}</span>}
               </button>
               <button
                 onClick={() => triggerPlayReaction("dance")}
@@ -798,16 +972,49 @@ export const CompanionApp: React.FC = () => {
                 <Music className="w-3 h-3" />
               </button>
               <button
+                onClick={() => {
+                  setGameActive((g) => !g);
+                  if (!gameActive) {
+                    setGameScore(0);
+                    setBubbleVisible(true);
+                    setCompanion((prev) => ({ ...prev, message: "Ember Catch started! Tap glowing embers!" }));
+                  }
+                }}
+                title="Play Ember Catch mini-game"
+                className={`p-1 rounded-full transition ${
+                  gameActive ? "bg-amber-500/30 text-amber-200" : "hover:bg-amber-500/25 text-amber-300"
+                }`}
+              >
+                <Gamepad2 className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => triggerPlayReaction("chai")}
+                title="Serve Masala Chai"
+                className="p-1 rounded-full hover:bg-amber-500/25 text-orange-300 transition"
+              >
+                <Coffee className="w-3 h-3" />
+              </button>
+              <button
                 onClick={() => triggerPlayReaction("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
-                title="Tell a multilingual joke"
+                title="Multilingual joke"
                 className="p-1 rounded-full hover:bg-emerald-500/25 text-emerald-300 transition"
               >
                 <Laugh className="w-3 h-3" />
               </button>
               <button
-                onClick={() => triggerPlayReaction("treat")}
-                title="Give fuel snack"
-                className="p-1 rounded-full hover:bg-amber-500/25 text-yellow-300 transition"
+                onClick={() => {
+                  setPanelOpen(true);
+                  void handleSend("Inspect what is currently visible on my screen and tell me the next helpful step.");
+                }}
+                title="Instant Screen Eye"
+                className="p-1 rounded-full hover:bg-cyan-500/25 text-cyan-300 transition"
+              >
+                <Eye className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => activateOverdrive()}
+                title="Trigger Solar Overdrive!"
+                className="p-1 rounded-full hover:bg-cyan-500/30 text-yellow-300 transition"
               >
                 <Zap className="w-3 h-3" />
               </button>
@@ -815,7 +1022,14 @@ export const CompanionApp: React.FC = () => {
           )}
 
           <div
-            onMouseDown={onMascotMouseDown}
+            onMouseDown={(e) => {
+              if (e.shiftKey && e.button === 0) {
+                e.stopPropagation();
+                activateOverdrive();
+                return;
+              }
+              onMascotMouseDown(e);
+            }}
             onDoubleClick={() => {
               if (clickDebounceTimer.current) {
                 window.clearTimeout(clickDebounceTimer.current);
@@ -828,7 +1042,7 @@ export const CompanionApp: React.FC = () => {
               e.preventDefault();
               setContextMenuOpen((o) => !o);
             }}
-            title="Click to chat · Hover for Play Dock · Double-click to open Studio · Drag to move"
+            title="Click to chat · Hover for Play Dock & Ember Game · Shift+Click for Overdrive · Double-click for Studio · Drag to move"
             className="relative cursor-grab active:cursor-grabbing group"
           >
             {/* Visible microphone indicator badge on mascot when active */}
@@ -847,8 +1061,11 @@ export const CompanionApp: React.FC = () => {
               idleAnimation={settings?.companion.idle_animation ?? true}
               micLevel={micLevel}
               reaction={mascotReaction}
+              idleBehavior={idleBehavior}
+              overdrive={overdrive}
+              combo={combo}
               pointerNorm={pointerNorm}
-              className="drop-shadow-[0_10px_22px_rgba(245,158,11,0.28)] transition-transform duration-150 group-hover:scale-105"
+              className="drop-shadow-[0_10px_24px_rgba(245,158,11,0.32)] transition-transform duration-150 group-hover:scale-105"
             />
           </div>
         </div>

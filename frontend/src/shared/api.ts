@@ -4,6 +4,7 @@ import type {
   BootstrapState,
   ChatMessage,
   ConversationItem,
+  GujaratiIntentModelStatus,
   KaiFullSettings,
   MemoryItem,
   ProjectItem,
@@ -266,12 +267,83 @@ export class KaiApiClient {
     return this.request(`/api/voice/mute${qs}`, { method: "POST" });
   }
 
+  testSpeak(payload?: { text?: string; voice?: string; lang_hint?: string }): Promise<{ ok: boolean; text: string; status: VoiceStatus }> {
+    return this.request("/api/voice/test-speak", { method: "POST", body: JSON.stringify(payload || {}) });
+  }
+
+  teachPhrase(payload: {
+    utterance: string;
+    tool_name: string;
+    arguments?: Record<string, unknown>;
+    normalized_intent?: string;
+    language?: string;
+    assistant_reply?: string;
+  }): Promise<{ ok: boolean; example?: Record<string, unknown>; index_size?: number; message?: string }> {
+    return this.request("/api/training/teach", { method: "POST", body: JSON.stringify(payload) });
+  }
+
   setCompanionState(state: string, message = ""): Promise<unknown> {
     return this.request("/api/companion/state", { method: "POST", body: JSON.stringify({ state, message }) });
   }
 
-  getTrainingStats(): Promise<{ ok: boolean; total: number; by_language: Record<string, number>; by_source: Record<string, number> }> {
+  getTrainingStats(): Promise<{
+    ok: boolean;
+    total: number;
+    by_language: Record<string, number>;
+    by_source: Record<string, number>;
+    gujarati_intent_model?: GujaratiIntentModelStatus;
+  }> {
     return this.request("/api/training/stats");
+  }
+
+  trainGujaratiLocal(payload?: {
+    epochs?: number;
+    lr?: number;
+    l2?: number;
+  }): Promise<{
+    ok: boolean;
+    model_type?: string;
+    labels_count?: number;
+    train_count?: number;
+    valid_count?: number;
+    validation_accuracy?: number;
+    path?: string;
+    gujarati_intent_model?: GujaratiIntentModelStatus;
+    message?: string;
+    error?: string;
+  }> {
+    return this.request("/api/training/train-gujarati-local", {
+      method: "POST",
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+  }
+
+  trainBrowserCorpus(payload: {
+    include_github?: boolean;
+    include_wikipedia?: boolean;
+    include_lexicon?: boolean;
+    open_browser?: boolean;
+    browser_url?: string;
+  } = {}): Promise<{
+    ok: boolean;
+    added_count?: number;
+    rejected_count?: number;
+    total_examples?: number;
+    sources_used?: string[];
+    fetched_terms_count?: number;
+    model_retrained?: boolean;
+    validation_accuracy?: number;
+    labels_count?: number;
+    browser_opened?: boolean;
+    browser_url?: string;
+    gujarati_intent_model?: GujaratiIntentModelStatus;
+    message?: string;
+    error?: string;
+  }> {
+    return this.request("/api/training/train-browser", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   generateIndicTraining(payload: {

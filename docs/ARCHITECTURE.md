@@ -13,8 +13,8 @@ flowchart LR
     ORCH --> NLU["Multilingual NLU & Trilingual Lexicon (279k entries)"]
     ORCH --> SW["Parallel Flash Sub-Workers (subworkers.py)"]
     SW --> TOOLS["ToolExecutor (Windows UIA, OCR, ChatGPT/Antigravity Bridges)"]
-    API --> VOICE["Voice Engine (Whisper v3 STT + Phonetic Repair + Edge/SAPI TTS)"]
-    ORCH <-->|"Zero-Heat Cloud Distillation"| TRAIN["IndicTrainingEngine (504+ validated pairs)"]
+    ORCH --> VOICE["Voice Engine (Whisper v3 + Phonetic Repair + AI Short Speech + Edge/SAPI TTS)"]
+    ORCH <-->|"Zero-Heat Cloud & Gujarati NLU"| TRAIN["IndicTrainingEngine (Bundled 24-tool Gujarati Model + Cloud Export)"]
     ORCH <--> DB["SQLite + DPAPI Vault (%APPDATA%/KAI)"]
 ```
 
@@ -29,9 +29,9 @@ flowchart LR
 - **`lexicon.py`**: Compiles verified open-source English, Gujarati (`GujaratiLexicon`), and Hindi (`English-Hindi Dictionary.csv`) lexical databases (`279,908` bidirectional entries and `149,576` ranked vocabulary words) into `%APPDATA%\KAI\lexicon_en_hi_gu.db`, powering offline word lookup (`lookup_dictionary`), morphological stem resolution (`indic_word_stems`), live NLU gloss injection, and high-frequency ASR transcript protection (`voice/transcript_repair.py`).
 
 ### C. Zero-Heat Cloud Self-Training Studio
-- Trains language understanding using off-laptop cloud teachers (`OpenRouter :free`, `Groq`, `Gemini`, `NVIDIA`, or free ChatGPT Desktop automation) so local laptop CPU/GPU thermals stay minimal.
-- Every synthesized utterance passes strict `TOOL_NAMES` + security validation, hot-reloads into the character n-gram retriever, and exports to Cloud-Ready ChatML (`.jsonl`) + a Google Colab Unsloth QLoRA script.
+- **Zero-Heat Self-Training & Bundled Gujarati Intent Model**: Trains language understanding using local zero-GPU NumPy softmax classification (bundled `83.3%` validation accuracy across 24 tool classes), off-laptop cloud teachers (`OpenRouter :free`, `Groq`, `Gemini`, `Anthropic`, `NVIDIA`, or free ChatGPT Desktop automation), and exports to Cloud-Ready ChatML (`.jsonl`) + Google Colab Unsloth / iNLTK QLoRA scripts.
 
-### D. Fluent Cloud Indic Routing & Anti-Hallucination Guards
-- When operating in Gujarati or Hindi while configured on weaker small/edge models (e.g., `nemotron` or small `Ollama` tags), `_prefer_fluent_indic_endpoint` routes turns cleanly to fluent configured cloud models (`Groq / qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, Gemini, or OpenRouter `:free`) with automatic `HTTP 429` fallback.
+### D. Concise Spoken Summaries & Fluent Cloud Indic Routing
+- **AI-Condensed Spoken Summaries**: Condenses verbose task completions and multi-paragraph replies via fast AI into one crisp spoken sentence in English, Gujarati (`gu-IN-DhwaniNeural` / `gu-IN-NiranjanNeural`), or Hindi while keeping full markdown and tool telemetry in chat.
+- When operating in Gujarati or Hindi while configured on weaker small/edge models (e.g., `nemotron` or small `Ollama` tags), `_prefer_fluent_indic_endpoint` routes turns cleanly to fluent configured cloud models (`Gemini`, `Anthropic`, `Groq`, or `OpenRouter :free`) with automatic `HTTP 429` fallback.
 - `_enforce_truthful_reply` verifies underlying tool results (`ok=True/False`) before emitting final assistant summaries, eliminating phantom `"Sent!"` claims when an automation step fails.

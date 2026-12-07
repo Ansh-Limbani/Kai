@@ -44,3 +44,4 @@ training_exports/
 checkpoints/
 *.onnx
 dist/
+KAI-Desktop-Windows*.zip

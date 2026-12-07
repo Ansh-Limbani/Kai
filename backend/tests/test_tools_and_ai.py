@@ -2854,14 +2854,780 @@ async def test_orphaned_task_reap_cancel_and_delete_endpoint(tmp_path: Path) -> 
     assert client.app.state.db.get_task("tsk_db_only") is None
 
 
+@pytest.mark.asyncio
+async def test_gujarati_inltk_export_and_portable_intent_model_import(tmp_path: Path) -> None:
+    import csv
+    import json
+    from fastapi.testclient import TestClient
+    from kai_backend.main import create_app
+    from kai_backend.training import _char_ngram_vector
+
+    app = create_app(data_dir=tmp_path, api_token="guj-tok")
+    client = TestClient(app)
+    hdrs = {"Authorization": "Bearer guj-tok"}
+
+    exp = client.post("/api/training/export", headers=hdrs, json={"format": "gujarati_inltk_colab"})
+    assert exp.status_code == 200
+    body = exp.json()
+    assert body["ok"] is True
+    assert body["cloud_only"] is True
+    assert body["gujarati_example_count"] >= 20
+    assert body["gujarati_labels_count"] >= 10
+
+    train_csv = Path(body["gujarati_csv_path"])
+    valid_csv = Path(body["gujarati_valid_csv_path"])
+    labels_json = Path(body["gujarati_labels_path"])
+    colab_py = Path(body["gujarati_colab_script_path"])
+    assert train_csv.exists() and valid_csv.exists() and labels_json.exists() and colab_py.exists()
+
+    with train_csv.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) >= 15
+    assert all(r["language"] in ("gu", "gujlish") for r in rows)
+    assert any(r["label"] == "launch_application" for r in rows)
+
+    labels_meta = json.loads(labels_json.read_text(encoding="utf-8"))
+    assert labels_meta["source_repo"] == "https://github.com/goru001/nlp-for-gujarati"
+    assert "launch_application" in labels_meta["labels"]
+
+    script_txt = colab_py.read_text(encoding="utf-8")
+    assert "setup('gu')" in script_txt
+    assert "goru001/nlp-for-gujarati" in script_txt
+    assert "kai_gujarati_intent_model.json" in script_txt
+    # Also verify generated Colab script is valid Python syntax
+    compile(script_txt, str(colab_py), "exec")
+
+    # Build a synthetic Colab-exported portable intent model and hot-load it via API
+    chrome_feats = {k: round(v * 6.0, 4) for k, v in _char_ngram_vector("ક્રોમ ખોલો").items()}
+    sys_feats = {k: round(v * 6.0, 4) for k, v in _char_ngram_vector("મારું સીપીયુ અને બેટરી ચેક કરો").items()}
+    imp = client.post(
+        "/api/training/import-intent-model",
+        headers=hdrs,
+        json={
+            "model_type": "gujarati_inltk_distilled_linear",
+            "source_repo": "https://github.com/goru001/nlp-for-gujarati",
+            "labels": ["launch_application", "get_system_info"],
+            "validation_accuracy": 0.95,
+            "weights": {
+                "launch_application": chrome_feats,
+                "get_system_info": sys_feats,
+            },
+            "biases": {"launch_application": 0.0, "get_system_info": 0.0},
+        },
+    )
+    assert imp.status_code == 200 and imp.json()["loaded"] is True
+
+    stats = client.get("/api/training/stats", headers=hdrs).json()
+    assert stats["gujarati_intent_model"]["loaded"] is True
+    assert stats["gujarati_intent_model"]["validation_accuracy"] == 0.95
+
+    status_tool = await app.state.orchestrator.tools.execute("training_status", {"query": "ક્રોમ ખોલો"})
+    assert status_tool["ok"] is True
+    assert status_tool["intent_predictions"][0]["tool_name"] == "launch_application"
+    assert status_tool["intent_predictions"][0]["confidence"] > 0.5
 
 
+@pytest.mark.asyncio
+async def test_gujarati_voice_stt_fallbacks_gibberish_retry_and_unicode_echo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+    import numpy as np
+    from kai_backend.config import VoiceSettings
+    from kai_backend.database import Database
+    from kai_backend.memory import MemoryManager
+    from kai_backend.voice import engine as ve_mod
+    from kai_backend.voice.engine import VoiceEngine
+
+    # 1. VoiceSettings supports 'gu_en' bilingual STT mode
+    assert VoiceSettings(stt_language="gu_en").stt_language == "gu_en"
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    mem = MemoryManager(db)
+    db.create_project("Haxiontech", str(tmp_path / "Haxiontech"))
+    mem.remember("fact_dev_contact", "रमेश", scope="global")
+    mem.remember("fact_guj_contact", "ધર્મ", scope="global")
+    ve = VoiceEngine(db=db, broadcaster=lambda _e: asyncio.sleep(0), on_command=lambda *a: asyncio.sleep(0))
+
+    # 2. Whisper prompts for 'gu' and 'gu_en' emit ZERO Devanagari (\u0900-\u097F), while 'auto' includes both GU & HI
+    for lang_mode in ("gu", "gu_en"):
+        prompt = ve._build_whisper_prompt(lang_mode)
+        assert "હે કાય" in prompt
+        assert not any("\u0900" <= ch <= "\u097f" for ch in prompt)
+    auto_prompt = ve._build_whisper_prompt("auto")
+    assert "હે કાય" in auto_prompt and "हे काई" in auto_prompt
+
+    # 3. _is_suspicious_stt_output detects gibberish, foreign scripts, Devanagari bleed, and low logprob
+    assert ve._is_suspicious_stt_output("fuewufhew", target_lang="auto") is True
+    assert ve._is_suspicious_stt_output("ક્રોમ привет", target_lang="gu") is True
+    assert ve._is_suspicious_stt_output("مرحبا بك", target_lang="auto") is True
+    assert ve._is_suspicious_stt_output("你好世界", target_lang="auto") is True
+    assert ve._is_suspicious_stt_output("क्रोम खोलो", target_lang="gu") is True
+    assert ve._is_suspicious_stt_output("વોટ્સએપ और मम्मी", target_lang="gu_en") is True
+    assert ve._is_suspicious_stt_output(
+        "ક્રોમ ખોલો",
+        target_lang="gu",
+        payload={"text": "ક્રોમ ખોલો", "segments": [{"avg_logprob": -1.35}]},
+    ) is True
+    assert ve._is_suspicious_stt_output("open Chrome and check Haxiontech", target_lang="auto") is False
+    assert ve._is_suspicious_stt_output("strengths", target_lang="auto") is False
+    assert ve._is_suspicious_stt_output("ક્રોમ ખોલી દે", target_lang="gu_en") is False
+
+    # 4. Zero-key Google SpeechRecognition ('gu-IN') fallback when Groq/OpenAI keys are absent
+    sr_calls: list[str] = []
+
+    class _FakeUnknownValueError(Exception):
+        pass
+
+    class _FakeRequestError(Exception):
+        pass
+
+    class _FakeAudioData:
+        def __init__(self, raw_bytes: bytes, sample_rate: int, sample_width: int):
+            self.raw_bytes = raw_bytes
+            self.sample_rate = sample_rate
+            self.sample_width = sample_width
+
+    class _FakeRecognizer:
+        def recognize_google(self, _audio_data, language: str = "en-US"):
+            sr_calls.append(language)
+            if language == "gu-IN":
+                return "વોટ્સએપ ખોલ અને મમ્મી ને હાય મોકલ"
+            raise _FakeUnknownValueError()
+
+    fake_sr = types.SimpleNamespace(
+        Recognizer=_FakeRecognizer,
+        AudioData=_FakeAudioData,
+        UnknownValueError=_FakeUnknownValueError,
+        RequestError=_FakeRequestError,
+    )
+    monkeypatch.setitem(sys.modules, "speech_recognition", fake_sr)
+    monkeypatch.setattr(ve, "_transcribe_windows_sapi", lambda _audio: "")
+
+    speech_pcm = (2200 * np.sin(np.linspace(0, 24 * np.pi, 16000))).astype(np.int16)
+    s = db.get_settings()
+    s.voice.stt_engine = "auto"
+    s.voice.stt_language = "gu"
+    db.save_settings(s)
+
+    zero_key_out = await ve.transcribe_audio(speech_pcm)
+    assert zero_key_out == "વોટ્સએપ ખોલ અને મમ્મી ને હાય મોકલ"
+    assert sr_calls == ["gu-IN"]
+
+    # 5. Whisper 'auto' gibberish ('fuewufhew') -> automatic Whisper 'gu' retry (pure Gujarati prompt)
+    db.set_api_key("Groq", "gsk_mock_gu")
+    whisper_requests: list[dict] = []
+    sr_calls.clear()
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    scenario = {"mode": "auto_gibberish_then_gu_ok"}
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kwargs):
+            data = dict(kwargs.get("data") or {})
+            whisper_requests.append(data)
+            if scenario["mode"] == "auto_gibberish_then_gu_ok":
+                if "language" not in data:
+                    return _FakeResp(200, {"text": "fuewufhew", "segments": [{"no_speech_prob": 0.05, "avg_logprob": -0.35}]})
+                return _FakeResp(200, {"text": "વોટ્સ અપ ખોલો", "segments": [{"no_speech_prob": 0.04, "avg_logprob": -0.22}]})
+            if scenario["mode"] == "gu_en_bleed_then_sr":
+                if data.get("model") == "whisper-large-v3":
+                    return _FakeResp(200, {"text": "क्रोम खोली दे", "segments": [{"no_speech_prob": 0.05, "avg_logprob": -0.3}]})
+                return _FakeResp(200, {"text": "مرحبا", "segments": [{"no_speech_prob": 0.05, "avg_logprob": -0.3}]})
+            return _FakeResp(200, {"text": "open Chrome", "segments": [{"no_speech_prob": 0.02, "avg_logprob": -0.15}]})
+
+    monkeypatch.setattr(ve_mod.httpx, "AsyncClient", _FakeAsyncClient)
+
+    s.voice.stt_language = "auto"
+    db.save_settings(s)
+    retried_out = await ve.transcribe_audio(speech_pcm)
+    assert retried_out == "વોટ્સએપ ખોલો"
+    assert "language" not in whisper_requests[0]
+    assert whisper_requests[1]["language"] == "gu"
+    assert not any("\u0900" <= ch <= "\u097f" for ch in whisper_requests[1]["prompt"])
+    assert sr_calls == []
+
+    # 6. 'gu_en' maps to Whisper 'gu' (never 'gu_en'), and if Whisper stays suspicious -> Google 'gu-IN' fallback
+    whisper_requests.clear()
+    sr_calls.clear()
+    scenario["mode"] = "gu_en_bleed_then_sr"
+    s.voice.stt_language = "gu_en"
+    db.save_settings(s)
+    sr_fallback_out = await ve.transcribe_audio(speech_pcm)
+    assert sr_fallback_out == "વોટ્સએપ ખોલ અને મમ્મી ને હાય મોકલ"
+    assert all(req.get("language") == "gu" for req in whisper_requests)
+    assert "gu-IN" in sr_calls
+
+    # 7. Clean 'auto' English passes straight through without retry or Google SR
+    whisper_requests.clear()
+    sr_calls.clear()
+    scenario["mode"] = "clean_auto_en"
+    s.voice.stt_language = "auto"
+    db.save_settings(s)
+    en_out = await ve.transcribe_audio(speech_pcm)
+    assert en_out == "open Chrome"
+    assert len(whisper_requests) == 1
+    assert "language" not in whisper_requests[0]
+    assert sr_calls == []
+
+    # 8. _is_tts_self_echo tokenizes Unicode Gujarati and Hindi without blocking genuine short Gujarati commands
+    s.voice.tts_enabled = True
+    s.voice.tts_muted = False
+    db.save_settings(s)
+    ve.enqueue_speech("તમારું ક્રોમ બ્રાઉઝર અને વોટ્સએપ ખોલી દીધું છે.")
+    assert ve._is_tts_self_echo("ક્રોમ બ્રાઉઝર અને વોટ્સએપ ખોલી") is True
+    assert ve._is_tts_self_echo("તમારું ક્રોમ બ્રાઉઝર") is True
+    assert ve._is_tts_self_echo("બેટરી ચેક કરો") is False
+    assert ve._is_tts_self_echo("વોલ્યુમ વધારી દે") is False
+
+    ve.enqueue_speech("आपका काम पूरा हो गया है और क्रोम खोल दिया है।")
+    assert ve._is_tts_self_echo("काम पूरा हो गया है") is True
+    assert ve._is_tts_self_echo("नोटपैड बंद करो") is False
 
 
+def test_gujarati_transcript_repair_and_lexicon_lookup() -> None:
+    from kai_backend.voice.transcript_repair import repair_transcript
+
+    # 1. Gujarati ASR phonetic slips (apps, kinship, commands)
+    assert repair_transcript("વોટ્સ અપ ખોલો") == "વોટ્સએપ ખોલો"
+    assert repair_transcript("વ્હોટ્સ એપ ખોલો") == "વોટ્સએપ ખોલો"
+    assert repair_transcript("શેટ જીપીટી ને પૂછ") == "ચેટજીપીટી ને પૂછ"
+    assert repair_transcript("સ્ક્રિન સોટ લે") == "સ્ક્રીનશોટ લે"
+    assert repair_transcript("મમ્મિ ને મેસેઝ મોકલ") == "મમ્મી ને મેસેજ મોકલ"
+    assert repair_transcript("વી એસ કોર્ટ ખોલો") == "વીએસ કોડ ખોલો"
+
+    # 2. Devanagari-to-Gujarati command repair when Gujarati cues or gu/gu_en target_lang are active
+    repaired_cued = repair_transcript("अरे काई व्हाट्सएप अने मम्मी ने हाय मोकल", target_lang="auto")
+    assert "વોટ્સએપ" in repaired_cued and "મમ્મી" in repaired_cued and "મોકલ" in repaired_cued
+    assert not any("\u0900" <= ch <= "\u097f" for ch in repaired_cued)
+
+    repaired_target_gu = repair_transcript("क्रोम खोलो", target_lang="gu")
+    assert repaired_target_gu == "ક્રોમ ખોલો"
+    assert not any("\u0900" <= ch <= "\u097f" for ch in repaired_target_gu)
+
+    # 3. Pure Hindi is preserved untouched under 'auto' and 'hi'
+    hindi_cmd = "व्हाट्सएप खोलो और मम्मी को हाय भेजो"
+    assert repair_transcript(hindi_cmd, target_lang="auto") == hindi_cmd
+    assert repair_transcript(hindi_cmd, target_lang="hi") == hindi_cmd
+
+    # 4. known_word_freq Gujarati lookup protects known Gujarati words and helps fuzzy repair
+    seen_queries: list[tuple[str, str]] = []
+
+    def fake_known_word_freq(word: str, lang: str = "en") -> int:
+        seen_queries.append((word, lang))
+        if lang == "gu" and word in {"સાચાશબ્દ", "સંગીત", "કેલ્ક્યુલેટર"}:
+            return 500
+        return 0
+
+    # 'સાચાશબ્દ' is marked known in Gujarati lexicon so fuzzy matcher leaves it alone
+    assert repair_transcript("સાચાશબ્દ બતાવ", known_word_freq=fake_known_word_freq) == "સાચાશબ્દ બતાવ"
+    assert ("સાચાશબ્દ", "gu") in seen_queries
+
+    # Unknown Gujarati slip 'સંગિત' repairs to canonical/known Gujarati 'સંગીત', and entity 'ધર્મેશ' repairs 'ધરમેશ'
+    assert repair_transcript("સંગિત ચલાવ", known_word_freq=fake_known_word_freq) == "સંગીત ચલાવ"
+    assert repair_transcript("ધરમેશ ને મેસેજ મોકલ", contacts_and_facts=["ધર્મેશ"]) == "ધર્મેશ ને મેસેજ મોકલ"
+
+    # 5. English phonetic repair regression preserved
+    assert repair_transcript("message exam tech hi", projects=["Haxiontech"]) == "message Haxiontech hi"
 
 
+def test_expanded_gujarati_multilingual_normalization() -> None:
+    from kai_backend.multilingual import normalize_multilingual_command
+
+    # 1. Casual Gujarati verb endings (ખોલી દે / આપ / નાખ / બંધ કરી દે / નાખ)
+    assert normalize_multilingual_command("ક્રોમ ખોલી દે")["normalized"] == "open Chrome"
+    assert normalize_multilingual_command("નોટપેડ ખોલી આપ")["normalized"] == "open Notepad"
+    assert normalize_multilingual_command("વીએસ કોડ ખોલી નાખ")["normalized"] == "open VS Code"
+    assert normalize_multilingual_command("ક્રોમ બંધ કરી દે")["normalized"] == "close Chrome"
+    assert normalize_multilingual_command("નોટપેડ બંધ કરી નાખ")["normalized"] == "close Notepad"
+
+    # 2. Volume / Mute / Media controls
+    assert normalize_multilingual_command("અવાજ વધારી દે")["normalized"] == "volume up"
+    assert normalize_multilingual_command("વોલ્યુમ ઓછો કરી આપ")["normalized"] == "volume down"
+    assert normalize_multilingual_command("અવાજ મ્યૂટ કરી નાખ")["normalized"] == "mute volume"
+    assert normalize_multilingual_command("અવાજ અનમ્યૂટ કરી દે")["normalized"] == "unmute volume"
+    assert normalize_multilingual_command("આગળનું ગીત ચલાવો")["normalized"] == "next track"
+    assert normalize_multilingual_command("પાછળનું ગીત ચલાવો")["normalized"] == "previous track"
+    assert normalize_multilingual_command("ગીત પોઝ કરી દે")["normalized"] == "play pause"
+
+    # 3. Folder / file open
+    assert normalize_multilingual_command("ડાઉનલોડ્સ ફોલ્ડર ખોલી દે")["normalized"] == "open Downloads folder"
+    assert normalize_multilingual_command("ડોક્યુમેન્ટ્સ ફોલ્ડર ખોલી આપ")["normalized"] == "open Documents folder"
+    assert normalize_multilingual_command("ડેસ્કટોપ ખોલી દે")["normalized"] == "open Desktop folder"
+    assert normalize_multilingual_command("README.md ફાઈલ ખોલી દે")["normalized"] == "open README.md file"
+
+    # 4. Memory remember / recall
+    rem = normalize_multilingual_command("યાદ રાખ કે મને બ્લેક કોફી ગમે છે")
+    assert rem["language"] == "gu" and rem["normalized"] == "remember that મને બ્લેક કોફી ગમે છે"
+    assert normalize_multilingual_command("મેં શું કહ્યું હતું")["normalized"] == "recall memory"
+
+    # 5. Web / YouTube / Google search
+    assert normalize_multilingual_command("ગૂગલ પર પાઈથન ટ્યુટોરિયલ શોધી દે")["normalized"] == "search google for પાઈથન ટ્યુટોરિયલ"
+    assert normalize_multilingual_command("યુટ્યુબ પર લોફી મ્યુઝિક ચલાવી દે")["normalized"] == "search youtube for લોફી મ્યુઝિક"
+    assert normalize_multilingual_command("ઓનલાઇન ગુજરાતી એનએલપી વિશે શોધી આપ")["normalized"] == "research ગુજરાતી એનએલપી online"
+
+    # 6. Window snap / minimize / minimize all
+    assert normalize_multilingual_command("ક્રોમ ને left બાજુ રાખી દે")["normalized"] == "snap Chrome left"
+    assert normalize_multilingual_command("વીએસ કોડ ને નાનું કરી દે")["normalized"] == "minimize VS Code"
+    assert normalize_multilingual_command("બધી વિન્ડો મિનિમાઇઝ કરી દે")["normalized"] == "minimize all windows"
+
+    # 7. Timer (numerals & Gujarati number words)
+    assert normalize_multilingual_command("૫ મિનિટનું ટાઇમર મૂકી દે")["normalized"] == "set a timer for 5 minutes"
+    assert normalize_multilingual_command("બે મિનિટનું ટાઇમર મૂકી દે")["normalized"] == "set a timer for 2 minutes"
+    assert normalize_multilingual_command("૩૦ સેકન્ડનું ટાઇમર લગાવી દે")["normalized"] == "set a timer for 30 seconds"
+
+    # 8. System info
+    assert normalize_multilingual_command("બેટરી અને સીપીયુ ચેક કરી આપ")["normalized"] == "check system info"
+
+    # 9. ChatGPT / Antigravity
+    assert normalize_multilingual_command("ચેટજીપીટી ને પૂછ ફાસ્ટએપીઆઈ વિશે")["normalized"] == "ask chatgpt ફાસ્ટએપીઆઈ વિશે"
+    ag = normalize_multilingual_command("ચેટજીપીટી થી MyApp નો પ્રોમ્પ્ટ બનાવ અને એન્ટિગ્રેવિટી માં મોકલ")
+    assert ag["normalized"] == "open chatgpt and make prompt for MyApp and send to antigravity"
+
+    # 10. Devanagari-bleed recovery with Gujarati cues vs pure Hindi preservation
+    bleed = normalize_multilingual_command("क्रोम खोली दे")
+    assert bleed["language"] == "gu" and bleed["normalized"] == "open Chrome"
+    bleed_msg = normalize_multilingual_command("मम्मी ने व्हाट्सएप पर हाय मोकली दे")
+    assert bleed_msg["language"] == "gu" and bleed_msg["normalized"] == "open WhatsApp and message Mom hi"
+
+    pure_hi = normalize_multilingual_command("मम्मी को व्हाट्सएप पर हाय भेजो")
+    assert pure_hi["language"] == "hi" and pure_hi["normalized"] == "open WhatsApp and message Mom hi"
+    assert normalize_multilingual_command("मेरा सीपीयू और बैटरी चेक करो")["language"] == "hi"
 
 
+@pytest.mark.asyncio
+async def test_gujarati_local_classifier_browser_corpus_endpoints_and_orchestrator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import httpx
+    from fastapi.testclient import TestClient
+    from kai_backend import training as tr_mod
+    from kai_backend.ai_orchestrator import AiOrchestrator
+    from kai_backend.database import Database
+    from kai_backend.lexicon import TrilingualLexicon
+    from kai_backend.main import create_app
+    from kai_backend.memory import MemoryManager
+    from kai_backend.security import SecurityGate
+    from kai_backend.tasks import TaskManager
+    from kai_backend.tools.registry import OPENAI_TOOLS_SCHEMA
+    from kai_backend.training import IndicTrainingEngine, SEED_TRAINING_EXAMPLES
+
+    valid_names = {str(t["function"]["name"]) for t in OPENAI_TOOLS_SCHEMA}
+
+    # 1. SEED_TRAINING_EXAMPLES has >= 45 Gujarati + Gujlish entries, all schema-valid
+    gu_seeds = [row for row in SEED_TRAINING_EXAMPLES if row["language"] in ("gu", "gujlish")]
+    assert len(gu_seeds) >= 45
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    trainer = IndicTrainingEngine(db, valid_names)
+    for row in SEED_TRAINING_EXAMPLES:
+        ok, err_or_payload = trainer.validate_candidate(row)
+        assert ok is True, f"Invalid seed {row['utterance']}: {err_or_payload}"
+
+    # 2. Local zero-GPU NumPy Gujarati classifier training, persistence & hot-load prediction
+    local_res = trainer.train_local_gujarati_classifier(epochs=24)
+    assert local_res["ok"] is True
+    assert local_res["model_type"] == "gujarati_local_numpy_linear"
+    assert local_res["labels_count"] >= 10
+    assert local_res["train_count"] > 0 and local_res["valid_count"] > 0
+    assert 0.35 <= local_res["validation_accuracy"] <= 1.0
+    model_file = Path(local_res["path"])
+    assert model_file.exists() and model_file.name == "kai_gujarati_intent_model.json"
+    assert trainer.get_intent_model_status()["loaded"] is True
+
+    assert trainer.predict_gujarati_intent("ક્રોમ ખોલો", top_k=2)[0]["tool_name"] == "launch_application"
+    assert trainer.predict_gujarati_intent("બેટરી અને સીપીયુ ચેક કરો", top_k=2)[0]["tool_name"] == "get_system_info"
+    assert trainer.predict_gujarati_intent("અવાજ ઓછો કરી દે", top_k=2)[0]["tool_name"] == "control_media"
+
+    # 3. Browser/web corpus training — online mocked (GitHub + Gujarati Wikipedia + Lexicon)
+    class _MockWebResp:
+        def __init__(self, status_code: int, text: str, json_data: dict | None = None, content_type: str = "application/json"):
+            self.status_code = status_code
+            self.text = text
+            self._json = json_data
+            self.headers = {"content-type": content_type}
+
+        def json(self):
+            return self._json if self._json is not None else {}
+
+    class _MockOnlineHttpClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url: str, **_kw):
+            if "api.github.com" in url:
+                return _MockWebResp(200, '{"topics":["gujarati","nlp"]}', {"topics": ["gujarati", "nlp"]})
+            if "raw.githubusercontent.com" in url:
+                return _MockWebResp(200, "ગુજરાતી ભાષા અને કમ્પ્યુટર શિક્ષણ માટે મોડેલ", content_type="text/plain")
+            if "gu.wikipedia.org" in url:
+                return _MockWebResp(
+                    200,
+                    '{"title":"ગુજરાત","extract":"ગુજરાત ભારતનું પશ્ચિમી રાજ્ય છે અને ગુજરાતી તેની ભાષા છે."}',
+                    {"title": "ગુજરાત", "extract": "ગુજરાત ભારતનું પશ્ચિમી રાજ્ય છે અને ગુજરાતી તેની ભાષા છે."},
+                )
+            return _MockWebResp(404, "")
+
+    monkeypatch.setattr(tr_mod.httpx, "AsyncClient", _MockOnlineHttpClient)
+    opened_urls: list[str] = []
+    monkeypatch.setattr(tr_mod, "open_url", lambda u: opened_urls.append(u) or {"ok": True, "url": u})
+
+    lex = TrilingualLexicon(tmp_path)
+    s_perm = db.get_settings()
+    s_perm.permissions.allow_browser_open = False
+    db.save_settings(s_perm)
+
+    online_res = await trainer.train_from_browser_corpus(
+        include_github=True,
+        include_wikipedia=True,
+        include_lexicon=True,
+        open_browser=True,
+        lexicon=lex,
+    )
+    assert online_res["ok"] is True
+    assert online_res["added_count"] > 0
+    assert online_res["model_retrained"] is True
+    assert online_res["fetched_terms_count"] > 0
+    assert "github:goru001/nlp-for-gujarati" in online_res["sources_used"]
+    assert "wikipedia:gu" in online_res["sources_used"]
+    assert "lexicon:trilingual_gu" in online_res["sources_used"]
+    assert online_res["browser_opened"] is False
+    assert opened_urls == []
+
+    # 4. Browser/web corpus training — offline network failure fallback + permitted browser open
+    class _OfflineHttpClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url: str, **_kw):
+            raise httpx.ConnectError("offline", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(tr_mod.httpx, "AsyncClient", _OfflineHttpClient)
+    s_perm.permissions.allow_browser_open = True
+    db.save_settings(s_perm)
+
+    offline_res = await trainer.train_from_browser_corpus(
+        include_github=True,
+        include_wikipedia=True,
+        include_lexicon=False,
+        open_browser=True,
+        browser_url="https://github.com/goru001/nlp-for-gujarati",
+    )
+    assert offline_res["ok"] is True
+    assert offline_res["added_count"] > 0
+    assert offline_res["model_retrained"] is True
+    assert offline_res["browser_opened"] is True
+    assert opened_urls == ["https://github.com/goru001/nlp-for-gujarati"]
+
+    # 5. Authenticated FastAPI endpoints for local + browser Gujarati training
+    api_app = create_app(data_dir=tmp_path / "api_data", api_token="guj-sec-tok")
+    client = TestClient(api_app)
+    hdrs = {"Authorization": "Bearer guj-sec-tok"}
+
+    assert client.post("/api/training/train-gujarati-local").status_code == 401
+    assert client.post("/api/training/train-browser", json={}).status_code == 401
+
+    local_api = client.post("/api/training/train-gujarati-local", headers=hdrs, json={"epochs": 16})
+    assert local_api.status_code == 200
+    local_body = local_api.json()
+    assert local_body["ok"] is True
+    assert local_body["gujarati_intent_model"]["loaded"] is True
+
+    browser_api = client.post(
+        "/api/training/train-browser",
+        headers=hdrs,
+        json={"include_github": True, "include_wikipedia": True, "include_lexicon": True, "open_browser": False},
+    )
+    assert browser_api.status_code == 200
+    browser_body = browser_api.json()
+    assert browser_body["ok"] is True
+    assert browser_body["model_retrained"] is True
+    assert browser_body["gujarati_intent_model"]["loaded"] is True
+
+    stats_api = client.get("/api/training/stats", headers=hdrs)
+    assert stats_api.status_code == 200
+    assert stats_api.json()["gujarati_intent_model"]["loaded"] is True
+
+    # 6. End-to-end AiOrchestrator Gujarati execution & natural Gujarati reply
+    orch_db = Database(db_path=tmp_path / "orch.db", data_dir=tmp_path / "orch_data")
+    orch_s = orch_db.get_settings()
+    orch_s.permissions.autonomous_mode = True
+    orch_db.save_settings(orch_s)
+    orch = AiOrchestrator(
+        db=orch_db,
+        memory=MemoryManager(orch_db),
+        tasks=TaskManager(orch_db, lambda _e: asyncio.sleep(0)),
+        security=SecurityGate(orch_db, lambda _e: asyncio.sleep(0)),
+        broadcaster=lambda _e: asyncio.sleep(0),
+    )
+    orch.trainer.train_local_gujarati_classifier(epochs=16)
+    conv = orch_db.create_conversation("Gujarati E2E")
+
+    # Greeting in Gujarati
+    greet = await orch.handle_user_message(conversation_id=conv["id"], text="કેમ છો")
+    assert "તૈયાર છું" in greet["content"]
+
+    # Memory remember & recall in Gujarati
+    mem_save = await orch.handle_user_message(conversation_id=conv["id"], text="યાદ રાખ કે મારું ફેવરિટ એડિટર VS Code છે")
+    assert "યાદ રાખી લીધું છે" in mem_save["content"]
+    assert not any("\u0900" <= ch <= "\u097f" for ch in mem_save["content"])
+
+    mem_recall = await orch.handle_user_message(conversation_id=conv["id"], text="મેં શું કહ્યું હતું")
+    assert "યાદ રાખેલી માહિતી" in mem_recall["content"] and "VS Code" in mem_recall["content"]
+
+    # Gujarati tool execution via mocked executor (volume up + folder open) with natural Gujarati replies
+    exec_calls: list[tuple[str, dict]] = []
+
+    async def fake_tool_exec(name: str, args: dict, **_kw):
+        exec_calls.append((name, args))
+        if name == "control_media":
+            return {"ok": True, "message": "Adjusted volume_up."}
+        if name == "open_folder":
+            return {"ok": True, "message": f"Opened folder {args.get('path', '')}."}
+        return {"ok": True, "message": "Done."}
+
+    monkeypatch.setattr(orch.tools, "execute", fake_tool_exec)
+    vol_reply = await orch.handle_user_message(conversation_id=conv["id"], text="અવાજ વધારી દે")
+    assert ("control_media", {"action": "volume_up"}) in exec_calls
+    assert "વોલ્યુમ વધારી દીધો છે" in vol_reply["content"]
+
+    folder_reply = await orch.handle_user_message(conversation_id=conv["id"], text="ડાઉનલોડ્સ ફોલ્ડર ખોલી દે")
+    assert ("open_folder", {"path": "Downloads"}) in exec_calls
+    assert "Downloads" in folder_reply["content"] and "ખોલી દીધું છે" in folder_reply["content"]
+
+    # Mocked LLM turn verifies Gujarati intent prediction + natural Gujarati reply
+    import kai_backend.ai_orchestrator as aio_mod
+
+    orch_db.set_api_key("Groq", "gsk_mock_orch")
+    captured_llm_payloads: list[dict] = []
+
+    class _FakeLlmStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"તમારી સિસ્ટમની માહિતી અને મદદ માટે હું તૈયાર છું!"}}]}'
+            yield "data: [DONE]"
+
+    class _FakeLlmResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "તમારી સિસ્ટમની માહિતી અને મદદ માટે હું તૈયાર છું!",
+                        }
+                    }
+                ]
+            }
+
+    class _FakeLlmClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def stream(self, _method, _url, **kwargs):
+            captured_llm_payloads.append(dict(kwargs.get("json") or {}))
+            return _FakeLlmStreamResp()
+
+        async def post(self, url, **kwargs):
+            captured_llm_payloads.append(dict(kwargs.get("json") or {}))
+            return _FakeLlmResp()
+
+    monkeypatch.setattr(aio_mod.httpx, "AsyncClient", _FakeLlmClient)
+    llm_reply = await orch.handle_user_message(conversation_id=conv["id"], text="તમે ગુજરાતીમાં મને કેવી રીતે મદદ કરી શકો છો?")
+    assert "તૈયાર છું" in llm_reply["content"]
+    assert not any("\u0900" <= ch <= "\u097f" for ch in llm_reply["content"])
+    sys_prompt = captured_llm_payloads[0]["messages"][0]["content"]
+    assert "Gujarati" in sys_prompt and "ZERO Devanagari mixing" in sys_prompt
 
 
+@pytest.mark.asyncio
+async def test_gujarati_audit_regressions_and_boundary_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import sys
+    import time as time_mod
+    import types
+    import numpy as np
+    from fastapi.testclient import TestClient
+    from kai_backend import training as tr_mod
+    from kai_backend.ai_orchestrator import AiOrchestrator
+    from kai_backend.database import Database
+    from kai_backend.main import create_app
+    from kai_backend.memory import MemoryManager
+    from kai_backend.multilingual import normalize_multilingual_command
+    from kai_backend.security import SecurityGate
+    from kai_backend.tasks import TaskManager
+    from kai_backend.tools.registry import OPENAI_TOOLS_SCHEMA
+    from kai_backend.training import IndicTrainingEngine
+    from kai_backend.voice.engine import VoiceEngine
+    from kai_backend.voice.transcript_repair import repair_transcript
+
+    # 1. Multi-clause "X અને Y" commands do not drop the first task when second matches unanchored rule
+    assert normalize_multilingual_command("ક્રોમ ખોલો અને બેટરી ચેક કરો")["normalized"] == "open Chrome, check system info"
+    assert normalize_multilingual_command("નોટપેડ ખોલો અને સ્ક્રીનશોટ લો")["normalized"] == "open Notepad, take screenshot"
+    assert normalize_multilingual_command("બેટરી અને સીપીયુ ચેક કરી આપ")["normalized"] == "check system info"
+    assert normalize_multilingual_command("ક્રોમ ફુલ સ્ક્રીન કરો")["normalized"] == "maximize Chrome"
+
+    # 2. Pure Hindi words containing "छे"/"अने"/"काइ" substrings are NOT misclassified or corrupted
+    for hi_text in ("अच्छे गाने चलाओ", "अनेक फाइलें दिखाओ", "पीछे वाला गाना चलाओ"):
+        res_hi = normalize_multilingual_command(hi_text)
+        assert res_hi["language"] == "hi", f"Expected 'hi' for {hi_text!r}, got {res_hi}"
+        assert repair_transcript(hi_text, target_lang="auto") == hi_text
+    assert repair_transcript("इकाई दिखाओ", target_lang="auto") == "इकाई दिखाओ"
+
+    # Gujarati cues ending in Devanagari matra ("छे"/"छो") DO repair cleanly
+    repaired_che = repair_transcript("क्रोम खोल्यु छे", target_lang="auto")
+    assert repaired_che == "ક્રોમ ખોલ્યુ છે"
+
+    # 3. Devanagari homograph "मां": locative "માં" is preserved after nouns; leading "मां ने..." maps to Mom/મમ્મી
+    bleed_loc = normalize_multilingual_command("डाउनलोड्स फोल्डर मां फाईल खोली दे")
+    assert bleed_loc["language"] == "gu" and "Mom" not in bleed_loc["normalized"]
+    assert repair_transcript("फोल्डर मां फाइल खोली दे", target_lang="gu") == "ફોલ્ડર માં ફાઈલ ખોલી દે"
+    assert repair_transcript("मां ने मेसेज मोकल", target_lang="gu") == "મમ્મી ને મેસેજ મોકલ"
+
+    # 4. Joined 2-character Gujarati postpositions (ને/પર/થી) are preserved on apps, vocab, and contacts
+    assert repair_transcript("ડિસ્કોર્ડને ખોલો") == "ડિસ્કોર્ડને ખોલો"
+    assert repair_transcript("ધર્મેશને મેસેજ મોકલ", contacts_and_facts=["ધર્મેશ"]) == "ધર્મેશને મેસેજ મોકલ"
+    assert repair_transcript("ટેલિગ્રામપર મેસેજ મોકલ") == "ટેલિગ્રામપર મેસેજ મોકલ"
+    assert repair_transcript("ધરમેશને મેસેજ મોકલ", contacts_and_facts=["ધર્મેશ"]) == "ધર્મેશને મેસેજ મોકલ"
+
+    # 5. Google SpeechRecognition sets operation_timeout and bounds hung requests via asyncio.wait_for
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    ve = VoiceEngine(db=db, broadcaster=lambda _e: asyncio.sleep(0), on_command=lambda *a: asyncio.sleep(0))
+    seen_timeouts: list[object] = []
+
+    class _SlowRecognizer:
+        operation_timeout = None
+
+        def recognize_google(self, _audio_data, language: str = "gu-IN"):
+            seen_timeouts.append(self.operation_timeout)
+            time_mod.sleep(0.3)
+            return "too late"
+
+    class _DummyAudioData:
+        def __init__(self, raw_bytes: bytes, sample_rate: int, sample_width: int):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "speech_recognition",
+        types.SimpleNamespace(
+            Recognizer=_SlowRecognizer,
+            AudioData=_DummyAudioData,
+            UnknownValueError=Exception,
+            RequestError=Exception,
+        ),
+    )
+    speech_pcm = (2200 * np.sin(np.linspace(0, 24 * np.pi, 16000))).astype(np.int16)
+    timed_out = await ve._transcribe_google_sr(speech_pcm, language="gu-IN", timeout=0.05)
+    assert timed_out == ""
+    assert seen_timeouts == [6.0]
+
+    # 6. Empty classifier bank, import validation (without clobbering), and invalid browser_url fallback
+    valid_names = {str(t["function"]["name"]) for t in OPENAI_TOOLS_SCHEMA}
+    empty_db = Database(db_path=tmp_path / "empty.db", data_dir=tmp_path / "empty_data")
+    empty_trainer = IndicTrainingEngine(empty_db, valid_names)
+    with empty_db.connect() as conn:
+        conn.execute("DELETE FROM training_examples")
+    empty_res = empty_trainer.train_local_gujarati_classifier()
+    assert empty_res["ok"] is False and empty_res["train_count"] == 0
+
+    full_trainer = IndicTrainingEngine(db, valid_names)
+    assert full_trainer.train_local_gujarati_classifier(epochs=8)["ok"] is True
+    bad_import = full_trainer.import_gujarati_intent_model(
+        {"weights": {"launch_application": {"ક્રો": float("nan")}}, "biases": {"launch_application": 0.0}}
+    )
+    assert bad_import["ok"] is False
+    # Existing valid model on disk remains intact after rejected import
+    assert full_trainer.load_gujarati_intent_model()["ok"] is True
+
+    opened_urls: list[str] = []
+    monkeypatch.setattr(tr_mod, "open_url", lambda u: opened_urls.append(u) or {"ok": True, "url": u})
+    s_perm = db.get_settings()
+    s_perm.permissions.allow_browser_open = True
+    db.save_settings(s_perm)
+    bad_url_res = await full_trainer.train_from_browser_corpus(
+        include_github=False,
+        include_wikipedia=False,
+        include_lexicon=False,
+        open_browser=True,
+        browser_url="javascript:alert(1)",
+    )
+    assert bad_url_res["browser_opened"] is True
+    assert bad_url_res["browser_url"] == "https://github.com/goru001/nlp-for-gujarati"
+    assert opened_urls == ["https://github.com/goru001/nlp-for-gujarati"]
+
+    # 7. FastAPI 422 Pydantic validation on /api/training/train-gujarati-local and /api/training/train-browser
+    api_app = create_app(data_dir=tmp_path / "val_api", api_token="val-tok")
+    client = TestClient(api_app)
+    hdrs = {"Authorization": "Bearer val-tok"}
+    assert client.post("/api/training/train-gujarati-local", headers=hdrs, json={"epochs": 0}).status_code == 422
+    assert client.post("/api/training/train-gujarati-local", headers=hdrs, json={"lr": 99.0}).status_code == 422
+    assert client.post("/api/training/train-browser", headers=hdrs, json={"include_github": "not-a-bool"}).status_code == 422
+
+    # 8. Deterministic SHA-256 memory key for pure-Gujarati remember_fact
+    orch = AiOrchestrator(
+        db=db,
+        memory=MemoryManager(db),
+        tasks=TaskManager(db, lambda _e: asyncio.sleep(0)),
+        security=SecurityGate(db, lambda _e: asyncio.sleep(0)),
+        broadcaster=lambda _e: asyncio.sleep(0),
+    )
+    conv = db.create_conversation("Det Mem Key")
+    fact_text = "મારો પ્રિય રંગ લીલો છે"
+    await orch.handle_user_message(conversation_id=conv["id"], text=f"યાદ રાખ કે {fact_text}")
+    expected_key = f"fact_gu_{hashlib.sha256(fact_text.encode('utf-8')).hexdigest()[:10]}"
+    mems_after_first = [m for m in orch.memory.search(query="", project_id=None) if m["key"] == expected_key]
+    assert len(mems_after_first) == 1
+    await orch.handle_user_message(conversation_id=conv["id"], text=f"યાદ રાખ કે {fact_text}")
+    mems_after_second = [m for m in orch.memory.search(query="", project_id=None) if m["key"] == expected_key]
+    assert len(mems_after_second) == 1
 
