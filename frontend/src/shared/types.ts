@@ -56,9 +56,11 @@ export interface VoiceSettings {
   wake_word_enabled: boolean;
   wake_word_phrase: string;
   wake_word_sensitivity: number;
-  stt_engine: "auto" | "groq" | "vosk" | "windows";
+  stt_engine: "auto" | "local" | "groq" | "vosk" | "windows";
   /** Speech recognition mode: 'auto' | 'gu_en' | 'gu' | 'hi' | 'en'. */
   stt_language?: "auto" | "gu_en" | "gu" | "hi" | "en" | string;
+  /** Offline faster-whisper model size (requires the optional local-asr extra). */
+  local_stt_model?: "tiny" | "base" | "small" | "medium" | "large-v3" | string;
   /** Trailing-silence tolerance before an utterance is finalized (ms). */
   silence_tolerance_ms?: number;
   /** Extra wait for the speaker to finish a mid-clause sentence (ms, 0 disables). */
@@ -205,6 +207,10 @@ export interface VoiceStatus {
   gujarati_tts_voice?: string;
   tts_speed: number;
   stt_language?: string;
+  stt_engine?: string;
+  local_stt_model?: string;
+  local_stt_available?: boolean;
+  local_stt_loaded?: boolean;
   wake_word_enabled: boolean;
   wake_word_sensitivity: number;
   vosk_available: boolean;

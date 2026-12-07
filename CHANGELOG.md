@@ -5,6 +5,9 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Local-First Speech Recognition**: new optional `faster-whisper` provider (`backend/kai_backend/voice/local_asr.py`). Fully offline transcription with lazy model loading, CUDA float16 when a GPU is present and CPU int8 otherwise, explicit failure reporting, and automatic fallback to the existing cloud/keyless/Vosk/Windows chain. Enable via `voice.stt_engine = "local"`; install with `pip install -e "backend[local-asr]"`. The core install is unchanged when the extra is absent.
+- **Model Size Selection**: `voice.local_stt_model` (tiny → large-v3) in Settings → Voice, with guidance that Gujarati/Hindi quality is best at medium/large-v3.
+- **ASR Evaluation Harness**: `python -m kai_backend.voice.benchmark --manifest eval/manifest.jsonl` measures corpus WER/CER/latency per language from real WAV clips, records failures instead of aborting, and writes JSON results. No scores are committed because no licensed corpus is bundled.
 - **Correction-Aware Conversation Context**: Multilingual detection of user corrections ("no, I meant…", "…બદલે", "…bajay", "change it to…", "that's not what I asked") and a `[User Correction]` system-prompt block that anchors the previous instruction plus recent targets, so revisions are not treated as unrelated requests.
 - **Intent Hint Layer**: `backend/kai_backend/intent.py` classifies corrections, cancellations, confirmations, questions, and commands across English/Gujarati/Hindi (native and romanized) with 30 unit tests.
 - **Operational Status States**: `transcribing`, `understanding`, `planning`, `executing`, `verifying`, `waiting_approval`, `paused` added to the UI state model; tool execution now broadcasts `executing`, and speech recognition broadcasts `transcribing`.

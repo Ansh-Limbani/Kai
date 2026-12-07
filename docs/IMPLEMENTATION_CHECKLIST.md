@@ -14,7 +14,7 @@ This file exists so work can resume after a context reset without repeating the 
 | Area | Location | State |
 | --- | --- | --- |
 | Audio capture / VAD / endpointing | `backend/kai_backend/voice/engine.py` | [x] |
-| STT (Groq Whisper large-v3/turbo, OpenAI Whisper, Vosk, Windows SR) | `voice/engine.py` | [x] |
+| STT (local faster-whisper, Groq Whisper large-v3/turbo, OpenAI Whisper, Vosk, Windows SR) | `voice/engine.py`, `voice/local_asr.py` | [x] |
 | Multilingual repair / Gujlish / Hinglish normalization | `voice/transcript_repair.py`, `multilingual.py`, `lexicon.py` | [x] |
 | Gujarati intent classifier (bundled, 83.3% validation) | `backend/kai_backend/data/kai_gujarati_intent_model.json`, `training.py` | [x] |
 | TTS (Edge neural + SAPI fallback, Gujarati voices) | `voice/engine.py` | [x] |
@@ -50,16 +50,35 @@ This file exists so work can resume after a context reset without repeating the 
 - [x] Pure helpers isolated in `voice/utterance.py` (completeness, overlap merge,
       dedupe key) with unit coverage.
 
-Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **114 passed**.
+Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **122 passed**.
+
+### Local-first ASR provider (new)
+
+- [x] `backend/kai_backend/voice/local_asr.py`: lazy, thread-safe
+      `faster-whisper` wrapper. Nothing is imported or downloaded until the first
+      transcription. Auto-selects CUDA float16 when ctranslate2 reports a GPU,
+      otherwise CPU int8; explicit `device`/`compute_type` overrides supported.
+- [x] `voice.stt_engine = "local"` runs fully offline; `"auto"` prefers local when
+      the optional extra is installed and falls back to the existing chain
+      (Groq → OpenAI → Vosk → Windows SR) on any failure. Failures are reported as
+      `voice_error` instead of being swallowed.
+- [x] `voice.local_stt_model` (tiny/base/small/medium/large-v3) selectable in
+      Settings; default `small`.
+- [x] Optional dependency: `pip install -e "backend[local-asr]"`. Core install and
+      cloud/keyless paths are unaffected when the extra is absent.
+- [x] `backend/kai_backend/voice/benchmark.py`: repeatable WER/CER/latency harness
+      over a JSONL manifest of real WAV clips, with per-language aggregation and
+      failure counting. **No scores are committed** — numbers only exist once real
+      audio is supplied.
 
 ### Known limits
 
 - [ ] Partial transcripts are periodic re-transcriptions (~1.9 s throttle), not
       token-streaming ASR. A true streaming decoder (faster-whisper / Indic
       streaming) is still pending.
-- [ ] Default STT path uses cloud Whisper when a Groq/OpenAI key is configured;
-      fully offline operation requires the optional Vosk model. Local GPU
-      faster-whisper integration is not implemented yet.
+- [~] Local ASR is integrated and unit-tested with a fake model, but no accuracy
+      numbers are claimed: the benchmark must be run on this machine with real
+      Gujarati/Hindi/English audio, and the model download is left to the user.
 - [~] The `...and` heuristic is language-tail based; idiomatic mid-sentence pauses
       without a connective still finalize after the configured silence. Tunable via
       settings.
@@ -139,8 +158,11 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **11
 
 - [x] Low-latency 30 ms capture blocks, resampling, audio conditioning.
 - [x] STT client reused per event loop; STT serialized so commands stay ordered.
+- [x] Model selection is explicit and hardware-aware (CUDA float16 else CPU int8),
+      with a size selector and lazy load/unload support.
 - [ ] Memory/VRAM profiling on the RTX 4050 target machine.
-- [ ] CPU fallback benchmark for local ASR (Vosk) documented with numbers.
+- [ ] CPU fallback benchmark numbers — harness exists (`voice/benchmark.py`), needs a
+      real audio manifest and a run on the target laptop.
 
 ---
 
@@ -148,19 +170,19 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **11
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 114 passed |
+| Backend pytest | 122 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |
-| Real multilingual audio evaluation | **not automated yet** — no licensed recorded corpus committed |
+| Real multilingual audio evaluation | **harness ready, numbers pending** — `voice/benchmark.py` needs a real licensed corpus |
 
 ---
 
 ## Next priorities (ordered)
 
-1. Local streaming ASR evaluation (faster-whisper large-v3 int8 vs. Vosk) on the
-   target laptop; add a benchmark script with WER/CER on a small licensed corpus.
+1. Run `python -m kai_backend.voice.benchmark` on the target laptop with a small
+   licensed Gujarati/Hindi/English corpus; record WER/CER and latency, then pick the
+   default model size from measured data.
 2. True partial decoding instead of periodic re-transcription.
-3. Structured intent/correction layer with golden tests.
-4. Task-level verifiers and pause/resume.
-5. UI status chip set for transcribing/planning/executing/verifying.
+3. Task-level verifiers and pause/resume.
+4. Subtask progress beyond task step lists; end-to-end audio-device UX pass.

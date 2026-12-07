@@ -193,6 +193,8 @@ class VoiceEngine:
             sensitivity=settings.voice.wake_word_sensitivity,
         )
         self._vosk_model: Any = None
+        self._local_asr: Any = None
+        self._last_local_asr_error = ""
         self._stt_client: httpx.AsyncClient | None = None
         self._stt_loop_id: int | None = None
         self._stt_lock: asyncio.Lock | None = None
@@ -232,6 +234,27 @@ class VoiceEngine:
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    @staticmethod
+    def _local_asr_available() -> bool:
+        try:
+            from .local_asr import LocalWhisperASR
+
+            return LocalWhisperASR.is_available()
+        except Exception:
+            return False
+
+    def _get_local_asr(self) -> Any:
+        """Lazily create the offline provider only when the package is installed."""
+        if self._local_asr is not None:
+            return self._local_asr
+        from .local_asr import LocalWhisperASR
+
+        if not LocalWhisperASR.is_available():
+            return None
+        settings = self.db.get_settings().voice
+        self._local_asr = LocalWhisperASR(getattr(settings, "local_stt_model", "small"))
+        return self._local_asr
+
     def get_status(self) -> dict[str, Any]:
         s = self.db.get_settings().voice
         return {
@@ -249,6 +272,10 @@ class VoiceEngine:
             "gujarati_tts_voice": s.gujarati_tts_voice,
             "tts_speed": s.tts_speed,
             "stt_language": s.stt_language,
+            "stt_engine": s.stt_engine,
+            "local_stt_model": s.local_stt_model,
+            "local_stt_available": self._local_asr_available(),
+            "local_stt_loaded": bool(self._local_asr is not None and getattr(self._local_asr, "loaded", False)),
             "wake_word_enabled": s.wake_word_enabled,
             "wake_word_sensitivity": s.wake_word_sensitivity,
             "vosk_available": self._vosk_model is not None,
@@ -1017,6 +1044,25 @@ class VoiceEngine:
 
         # Map 'gu_en' to ISO-639-1 'gu' for Whisper; omit 'language' for 'auto'
         whisper_lang = "gu" if lang == "gu_en" else ("" if lang == "auto" else lang)
+
+        # 1b. Local-first offline Whisper when the optional faster-whisper extra is installed.
+        # Failures fall through to the cloud/keyless/offline chain below.
+        if mode in ("local", "auto"):
+            local_asr = self._get_local_asr()
+            if local_asr is not None:
+                local_text = await asyncio.to_thread(
+                    local_asr.transcribe,
+                    audio,
+                    self.SAMPLE_RATE,
+                    language=lang,
+                    initial_prompt=self._build_whisper_prompt(lang),
+                )
+                if local_text and not self._is_suspicious_stt_output(local_text, target_lang=lang):
+                    return self._repair_output_text(local_text, target_lang=lang)
+                err = str(getattr(local_asr, "last_error", "") or "")
+                if err and err != self._last_local_asr_error:
+                    self._last_local_asr_error = err
+                    await self.broadcast({"type": "voice_error", "error": f"Local ASR unavailable, using fallback: {err[:160]}"})
 
         # 2. Groq Whisper (whisper-large-v3 first, turbo fallback on HTTP/network error)
         whisper_attempted = False

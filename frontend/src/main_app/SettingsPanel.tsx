@@ -8,6 +8,7 @@ import type {
   GujaratiIntentModelStatus,
   KaiFullSettings,
   MascotState,
+  VoiceSettings,
   VoiceStatus,
 } from "../shared/types";
 
@@ -513,6 +514,47 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 mb-1">Speech Recognition Engine</label>
+              <select
+                value={settings.voice.stt_engine}
+                onChange={(e) =>
+                  update({ voice: { ...settings.voice, stt_engine: e.target.value as VoiceSettings["stt_engine"] } })
+                }
+                className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+              >
+                <option value="auto">Auto (Local Whisper if installed, else cloud/keyless)</option>
+                <option value="local">Local Whisper — fully offline (requires optional extra)</option>
+                <option value="groq">Groq Whisper — cloud key</option>
+                <option value="vosk">Vosk — offline model</option>
+                <option value="windows">Windows System.Speech — offline</option>
+              </select>
+              <p className="text-[10px] text-slate-500 mt-1">
+                {voiceStatus?.local_stt_available
+                  ? "faster-whisper detected — local recognition can run fully offline."
+                  : 'Local Whisper needs: pip install -e ".[local-asr]". KAI falls back automatically.'}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 mb-1">Local Whisper Model</label>
+              <select
+                value={settings.voice.local_stt_model ?? "small"}
+                onChange={(e) => update({ voice: { ...settings.voice, local_stt_model: e.target.value } })}
+                className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
+              >
+                <option value="tiny">Tiny — fastest, least accurate (~75 MB)</option>
+                <option value="base">Base — quick, modest accuracy (~145 MB)</option>
+                <option value="small">Small — balanced default (~480 MB)</option>
+                <option value="medium">Medium — higher accuracy, slower (~1.5 GB)</option>
+                <option value="large-v3">Large v3 — best accuracy, heavy (~3 GB)</option>
+              </select>
+              <p className="text-[10px] text-slate-500 mt-1">
+                Downloaded on first use. Uses GPU float16 when CUDA is available, otherwise CPU int8. Gujarati/Hindi
+                quality is best at medium or large-v3.
+              </p>
             </div>
 
             <div>
