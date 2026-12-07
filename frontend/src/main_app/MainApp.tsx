@@ -191,6 +191,7 @@ export const MainApp: React.FC = () => {
   const [taskFilter, setTaskFilter] = useState<"all" | "in_progress" | "completed" | "failed">("all");
   const [taskSearchQuery, setTaskSearchQuery] = useState("");
   const [lastVoiceTranscript, setLastVoiceTranscript] = useState("");
+  const [partialVoiceTranscript, setPartialVoiceTranscript] = useState("");
   const [addingProject, setAddingProject] = useState(false);
   const [newProjName, setNewProjName] = useState("");
   const [newProjPath, setNewProjPath] = useState("");
@@ -271,12 +272,19 @@ export const MainApp: React.FC = () => {
         setVoice(ev.status as VoiceStatus);
       } else if (t === "voice_transcript") {
         const spokenText = String(ev.text || "").trim();
+        setPartialVoiceTranscript("");
         if (spokenText) {
           setLastVoiceTranscript(spokenText);
           window.setTimeout(() => {
             setLastVoiceTranscript((cur) => (cur === spokenText ? "" : cur));
           }, 5000);
         }
+      } else if (t === "voice_partial_transcript") {
+        // Live in-progress recognition; display only, never executed by the backend.
+        setPartialVoiceTranscript(String(ev.text || "").trim());
+        window.setTimeout(() => {
+          setPartialVoiceTranscript((cur) => (cur === String(ev.text || "").trim() ? "" : cur));
+        }, 6000);
       } else if (t === "mic_level") {
         setMicLevel(Number(ev.level || 0));
       } else if (t === "settings_updated") {
@@ -1531,11 +1539,16 @@ export const MainApp: React.FC = () => {
                       <AudioLines className="w-4 h-4" />
                       <span>{voice?.live_voice ? "Live Voice On" : "Live Voice"}</span>
                     </button>
-                    {lastVoiceTranscript && (
+                    {partialVoiceTranscript ? (
+                      <span className="hidden md:inline-flex items-center gap-1.5 max-w-[220px] truncate text-[11px] text-amber-200 bg-amber-500/10 border border-dashed border-amber-400/40 px-2 py-0.5 rounded-full">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                        <span className="truncate">{partialVoiceTranscript}</span>
+                      </span>
+                    ) : lastVoiceTranscript ? (
                       <span className="hidden md:inline-block max-w-[200px] truncate text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-400/25 px-2 py-0.5 rounded-full">
                         Heard: "{lastVoiceTranscript}"
                       </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-2">

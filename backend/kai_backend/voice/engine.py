@@ -25,6 +25,7 @@ from ..config import get_app_data_dir
 from ..database import Database
 from ..lexicon import TrilingualLexicon
 from .transcript_repair import repair_transcript
+from .utterance import dedupe_key, looks_incomplete
 from .wake_word import WakeWordGate
 
 _ORIG_HTTPX_CLIENT = httpx.AsyncClient
@@ -164,6 +165,16 @@ class VoiceEngine:
         self._ptt_frames: list[np.ndarray] = []
         self._mic_active = False
         self._follow_up_until = 0.0
+
+        # Utterance continuation: when an endpoint lands mid-clause, the audio is
+        # held briefly so resumed speech is merged into one complete utterance
+        # instead of executing a partial command.
+        self._continuation: dict[str, Any] | None = None
+        self._continuation_seq = 0
+        self._continuation_lock = threading.Lock()
+        self._recent_finals: collections.deque[tuple[str, float]] = collections.deque(maxlen=16)
+        self._partial_inflight = False
+        self._last_partial_at = 0.0
 
         # Pipelined TTS state
         self._is_speaking = False
@@ -433,6 +444,7 @@ class VoiceEngine:
         barge_hits = 0
         noise_floor = 0.008
         peak_rms = 0.0
+        speech_samples = 0
         last_level_emit = 0.0
 
         try:
@@ -461,14 +473,15 @@ class VoiceEngine:
                         self._emit_sync({"type": "mic_level", "level": min(1.0, rms * 8.0)})
                         last_level_emit = now
 
-                    sensitivity = self.db.get_settings().voice.wake_word_sensitivity
+                    voice_cfg = self.db.get_settings().voice
+                    sensitivity = voice_cfg.wake_word_sensitivity
                     sens_threshold = max(0.005, 0.026 - (sensitivity * 0.018))
                     threshold = max(sens_threshold, noise_floor * 2.4)
 
                     # Instant Barge-In while KAI is speaking + 500ms post-TTS speaker echo guard
                     if self._is_speaking or (now - self._tts_ended_at) < 0.50:
                         barge_threshold = max(0.065, threshold * 2.8)
-                        allow_barge = self._live_voice or not self.db.get_settings().voice.wake_word_enabled
+                        allow_barge = self._live_voice or not voice_cfg.wake_word_enabled
                         if self._is_speaking and rms >= barge_threshold:
                             barge_hits += 1
                             pre_roll.append(chunk)
@@ -480,6 +493,7 @@ class VoiceEngine:
                                 silence_blocks = 0
                                 peak_rms = rms
                                 speech_buffer = list(pre_roll)
+                                speech_samples = sum(len(c) for c in speech_buffer)
                                 barge_hits = 0
                         else:
                             barge_hits = 0
@@ -497,11 +511,18 @@ class VoiceEngine:
                                 silence_blocks = 0
                                 peak_rms = rms
                                 speech_buffer = list(pre_roll)
+                                # If the previous endpoint was mid-clause, merge the held
+                                # audio so the resumed speech completes that utterance.
+                                held = self._take_continuation_for_resume()
+                                if held is not None:
+                                    speech_buffer.insert(0, held)
+                                speech_samples = sum(len(c) for c in speech_buffer)
                                 speech_hits = 0
                         else:
                             speech_hits = 0
                     else:
                         speech_buffer.append(chunk)
+                        speech_samples += len(chunk)
                         if rms > peak_rms:
                             peak_rms = rms
                         if rms >= threshold * 0.68:
@@ -509,16 +530,32 @@ class VoiceEngine:
                         else:
                             silence_blocks += 1
 
-                        # Patient end-of-speech (~1.02s for brief starts so multi-word phrases aren't split; ~810ms after full clause)
-                        if len(speech_buffer) <= 45:
-                            max_silence = 34
-                        else:
-                            max_silence = 27
-                        if silence_blocks >= max_silence or len(speech_buffer) >= 600:
+                        # Configurable, adaptive end-of-speech: brief starts get extra
+                        # patience so multi-word phrases are not split; longer clauses
+                        # use the configured tolerance directly.
+                        block_ms = max(1.0, 1000.0 * len(chunk) / self.SAMPLE_RATE)
+                        silence_ms = float(voice_cfg.silence_tolerance_ms)
+                        if speech_samples <= int(self.SAMPLE_RATE * 1.35):
+                            silence_ms *= 1.18
+                        max_silence = max(6, int(round(silence_ms / block_ms)))
+
+                        # Live partial transcription (display only) while speaking.
+                        if (
+                            voice_cfg.partial_transcripts
+                            and speech_samples >= int(self.SAMPLE_RATE * 0.9)
+                            and now - self._last_partial_at >= 1.9
+                            and not self._partial_inflight
+                        ):
+                            self._last_partial_at = now
+                            self._spawn_partial_transcribe(np.concatenate(speech_buffer))
+
+                        max_samples = int(voice_cfg.max_utterance_seconds * self.SAMPLE_RATE)
+                        if silence_blocks >= max_silence or speech_samples >= max_samples:
                             in_speech = False
                             captured = np.concatenate(speech_buffer)
                             speech_buffer.clear()
                             silence_blocks = 0
+                            speech_samples = 0
                             too_weak_blip = len(captured) < int(self.SAMPLE_RATE * 0.48) and peak_rms < (threshold * 1.35)
                             peak_rms = 0.0
                             if len(captured) >= int(self.SAMPLE_RATE * 0.38) and not too_weak_blip:
@@ -550,6 +587,101 @@ class VoiceEngine:
         if non_blocking:
             return asyncio.create_task(self.on_command(text, True))
         return self.on_command(text, True)
+
+    def _spawn_partial_transcribe(self, audio: np.ndarray) -> None:
+        if not self._loop or self._partial_inflight:
+            return
+        asyncio.run_coroutine_threadsafe(self._emit_partial_transcript(audio), self._loop)
+
+    async def _emit_partial_transcript(self, audio: np.ndarray) -> None:
+        """Transcribe an in-progress utterance for display only; never executes it."""
+        if self._partial_inflight:
+            return
+        self._partial_inflight = True
+        try:
+            text = (await self.transcribe_audio(audio)).strip()
+            if text:
+                await self.broadcast({"type": "voice_partial_transcript", "text": text, "final": False})
+        except Exception:
+            pass
+        finally:
+            self._partial_inflight = False
+
+    def _set_continuation(self, text: str, audio: np.ndarray, hold_ms: int) -> int:
+        with self._continuation_lock:
+            self._continuation_seq += 1
+            seq = self._continuation_seq
+            self._continuation = {
+                "text": text,
+                "audio": audio,
+                "deadline": time.monotonic() + max(0, hold_ms) / 1000.0,
+                "seq": seq,
+            }
+            return seq
+
+    def _take_continuation_for_resume(self) -> np.ndarray | None:
+        """Hand the held audio back to the capture loop when speech resumes in time."""
+        with self._continuation_lock:
+            cont = self._continuation
+            if cont is None or time.monotonic() >= cont["deadline"]:
+                return None
+            self._continuation = None
+            self._continuation_seq += 1  # invalidate the pending timeout task
+            return cont["audio"]
+
+    async def _continuation_timeout(self, seq: int, non_blocking: bool) -> None:
+        """Execute a held partial utterance once the continuation window expires."""
+        with self._continuation_lock:
+            cont = self._continuation
+            if cont is None or cont["seq"] != seq:
+                return
+            wait = max(0.0, cont["deadline"] - time.monotonic())
+        await asyncio.sleep(wait + 0.02)
+        with self._continuation_lock:
+            cont = self._continuation
+            if cont is None or cont["seq"] != seq:
+                return
+            self._continuation = None
+            self._continuation_seq += 1
+            text = str(cont["text"])
+        await self._execute_command(text, non_blocking=non_blocking)
+
+    def _should_suppress_duplicate(self, command: str) -> bool:
+        key = dedupe_key(command)
+        if not key:
+            return False
+        now = time.monotonic()
+        while self._recent_finals and now - self._recent_finals[0][1] > 2.5:
+            self._recent_finals.popleft()
+        if any(k == key for k, _ in self._recent_finals):
+            return True
+        self._recent_finals.append((key, now))
+        return False
+
+    async def _execute_command(self, command: str, *, non_blocking: bool) -> None:
+        if self._should_suppress_duplicate(command):
+            await self.broadcast({"type": "companion_status", "state": "idle", "message": "Duplicate utterance ignored."})
+            return
+        await self.broadcast({"type": "voice_transcript", "text": command, "final": True})
+        await self.broadcast({"type": "companion_status", "state": "thinking", "message": command[:60]})
+        if non_blocking:
+            self._dispatch_command(command, non_blocking=True)
+        else:
+            await self.on_command(command, True)
+
+    async def _execute_or_hold(self, command: str, audio: np.ndarray, *, non_blocking: bool) -> bool:
+        """Execute now, or briefly hold a mid-clause transcript for continuation."""
+        voice_cfg = self.db.get_settings().voice
+        hold_ms = int(getattr(voice_cfg, "continuation_pause_ms", 0) or 0)
+        budget = int(self.SAMPLE_RATE * float(getattr(voice_cfg, "max_utterance_seconds", 20.0) or 20.0))
+        if hold_ms > 0 and len(audio) < budget and looks_incomplete(command):
+            seq = self._set_continuation(command, audio, hold_ms)
+            await self.broadcast({"type": "voice_partial_transcript", "text": command, "final": False, "incomplete": True})
+            await self.broadcast({"type": "companion_status", "state": "listening", "message": "Still listening..."})
+            asyncio.create_task(self._continuation_timeout(seq, non_blocking))
+            return True
+        await self._execute_command(command, non_blocking=non_blocking)
+        return False
 
     async def _handle_utterance(self, audio: np.ndarray, *, non_blocking_command: bool = False) -> None:
         transcript = await self.transcribe_audio(audio)
@@ -592,15 +724,12 @@ class VoiceEngine:
                 if low == "end voice chat":
                     await self.stop_live_voice()
                 return
-            await self.broadcast({"type": "voice_transcript", "text": text})
-            await self.broadcast({"type": "companion_status", "state": "thinking", "message": text[:60]})
-            if non_blocking_command:
-                self._dispatch_command(text, non_blocking=True)
-            else:
-                await self.on_command(text, True)
-            # Only extend open-mic window in explicit Live Voice mode; wake-word returns cleanly to wake-gated idle
+            held = await self._execute_or_hold(text, audio, non_blocking=non_blocking_command)
             if self._live_voice or not voice_cfg.wake_word_enabled:
                 self._follow_up_until = time.monotonic() + 8.0
+            elif held:
+                # Keep the wake word window alive while a mid-clause utterance may resume.
+                self._follow_up_until = time.monotonic() + (voice_cfg.continuation_pause_ms / 1000.0) + 1.0
             else:
                 self._follow_up_until = 0.0
             return
@@ -618,12 +747,10 @@ class VoiceEngine:
             await self.broadcast({"type": "voice_status", "status": self.get_status()})
         elif res.kind == "command":
             self._follow_up_until = 0.0
-            await self.broadcast({"type": "voice_transcript", "text": res.command})
             await self.broadcast({"type": "companion_status", "state": "listening", "message": f"Heard: {res.command[:48]}"})
-            if non_blocking_command:
-                self._dispatch_command(res.command, non_blocking=True)
-            else:
-                await self.on_command(res.command, True)
+            held = await self._execute_or_hold(res.command, audio, non_blocking=non_blocking_command)
+            if held:
+                self._follow_up_until = time.monotonic() + (voice_cfg.continuation_pause_ms / 1000.0) + 1.0
 
     def _get_glossary_lists(self) -> tuple[list[str], list[str]]:
         projects: list[str] = []

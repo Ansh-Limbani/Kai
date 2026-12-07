@@ -1,0 +1,159 @@
+# KAI Implementation Checklist
+
+Living status of the full-companion transformation. Updated **2026-12-07**.
+
+Legend: **[x]** implemented and covered by automated tests · **[~]** implemented but
+partially verified or with known limits · **[ ]** not implemented yet.
+
+This file exists so work can resume after a context reset without repeating the audit.
+
+---
+
+## Phase 1 — Repository audit (complete)
+
+| Area | Location | State |
+| --- | --- | --- |
+| Audio capture / VAD / endpointing | `backend/kai_backend/voice/engine.py` | [x] |
+| STT (Groq Whisper large-v3/turbo, OpenAI Whisper, Vosk, Windows SR) | `voice/engine.py` | [x] |
+| Multilingual repair / Gujlish / Hinglish normalization | `voice/transcript_repair.py`, `multilingual.py`, `lexicon.py` | [x] |
+| Gujarati intent classifier (bundled, 83.3% validation) | `backend/kai_backend/data/kai_gujarati_intent_model.json`, `training.py` | [x] |
+| TTS (Edge neural + SAPI fallback, Gujarati voices) | `voice/engine.py` | [x] |
+| Windows automation (apps, files, UIA, system, workflows) | `backend/kai_backend/tools/` | [x] |
+| Task orchestration + verification | `backend/kai_backend/tasks.py`, `subworkers.py` | [~] |
+| Permissions / confirmation / audit / emergency stop | `backend/kai_backend/security.py` | [x] |
+| Memory (conversations, tasks, preferences) | `database.py`, `memory.py` | [x] |
+| UI (main app, settings, corner companion) | `frontend/src/` | [x] |
+| Mascot (identity preserved) | `frontend/src/mascot/KaiMascotCanvas.tsx` | [x] |
+
+---
+
+## Phase 2 — Speech pipeline rebuild (this increment)
+
+- [x] Adaptive noise floor and pre-roll (existing, audited).
+- [x] Configurable endpoint silence: `voice.silence_tolerance_ms` (default 880 ms).
+- [x] Brief-start patience (18% extra silence for utterances under 1.35 s).
+- [x] **Mid-clause continuation**: if a finalized transcript ends like an unfinished
+      clause (`...and`, `...અને`, `...और`, trailing comma/ellipsis, dangling
+      preposition/determiner across English/Gujarati/Hindi), the audio is held for
+      `voice.continuation_pause_ms` (default 2.6 s) instead of executing.
+- [x] **Resume merge**: if the user keeps speaking inside that window, the held audio
+      is prepended to the new capture and the combined utterance is transcribed once.
+- [x] Held utterances are never silently dropped: when the window expires they are
+      executed (with the original text) rather than lost.
+- [x] **Duplicate suppression** for identical final transcripts repeated within 2.5 s
+      (guards overlapping STT and self-echo), with a visible status message.
+- [x] **Live partial transcription** (`voice.partial_transcripts`, default on),
+      broadcast as `voice_partial_transcript`; partials are display-only and are
+      never dispatched as commands.
+- [x] Hard utterance cap: `voice.max_utterance_seconds` (default 20 s).
+- [x] Wake-word follow-up window stays open while a mid-clause utterance is held.
+- [x] Pure helpers isolated in `voice/utterance.py` (completeness, overlap merge,
+      dedupe key) with unit coverage.
+
+Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **84 passed**.
+
+### Known limits
+
+- [ ] Partial transcripts are periodic re-transcriptions (~1.9 s throttle), not
+      token-streaming ASR. A true streaming decoder (faster-whisper / Indic
+      streaming) is still pending.
+- [ ] Default STT path uses cloud Whisper when a Groq/OpenAI key is configured;
+      fully offline operation requires the optional Vosk model. Local GPU
+      faster-whisper integration is not implemented yet.
+- [~] The `...and` heuristic is language-tail based; idiomatic mid-sentence pauses
+      without a connective still finalize after the configured silence. Tunable via
+      settings.
+
+---
+
+## Phase 3 — Understanding and context
+
+- [x] Conversation history passed to the orchestrator; follow-up window after
+      wake word.
+- [x] Intent/tool routing with Gujarati/Hindi normalization and tool schema.
+- [x] Corrections handled through conversation context (LLM sees prior turns).
+- [ ] Explicit structured intent taxonomy (conversation vs. command vs. correction)
+      is model-driven, not a deterministic classifier layer.
+- [ ] Dedicated evaluation set for correction handling.
+
+---
+
+## Phase 4 — Task orchestration
+
+- [x] Task manager with persistent statuses, cancellation, progress events.
+- [x] Sub-worker fan-out for multi-step work.
+- [~] Verification exists per-tool (verified file moves, UIA checks), but not every
+      task type has a post-condition verifier.
+- [ ] Pause/resume for long tasks beyond cancellation.
+- [ ] Formal `NEEDS_APPROVAL` state surfaced in task list.
+
+---
+
+## Phase 5 — Windows automation and safety
+
+- [x] App launch/close/focus, window control, UIA clicks, keyboard/mouse control,
+      clipboard, media volume, system info.
+- [x] File search/read/write/move/rename with verified post-conditions; approval for
+      destructive actions.
+- [x] Shell blocklist and controlled shell execution; no raw speech → shell.
+- [x] Audit trail + emergency stop.
+- [~] GPU metrics are not collected (CPU/RAM/disk are).
+- [ ] Registry/service changes intentionally unsupported (high-risk policy).
+
+---
+
+## Phase 6 — Voice and personality
+
+- [x] Edge neural TTS with Gujarati voices; SAPI offline fallback; speed control.
+- [x] Interruption / stop-speaking / barge-in; no overlapping playback.
+- [x] AI-condensed spoken summaries for long replies.
+- [x] Companion quips in English/Gujarati/Hindi.
+- [ ] Full local multilingual neural TTS (Piper/Indic) not bundled; Edge TTS needs
+      network for the neural path (SAPI remains local).
+- [ ] Automated latency benchmark for TTS start/stop.
+
+---
+
+## Phase 7 — UI
+
+- [x] Operational companion states (idle/listening/thinking/speaking/working/
+      success/error/notification/sleeping).
+- [x] Live partial vs. final transcript distinction in the chat header.
+- [x] Settings for endpoint silence, continuation wait, partial transcription.
+- [x] Task activity cards, memory panel, permissions, mute/stop controls.
+- [ ] Dedicated transcribing/planning/executing/verifying status chips beyond the
+      existing companion state stream.
+- [ ] Audio device picker is present in settings API; verify UX end-to-end.
+- [x] Mascot unchanged.
+
+---
+
+## Phase 8 — Performance / quality
+
+- [x] Low-latency 30 ms capture blocks, resampling, audio conditioning.
+- [x] STT client reused per event loop; STT serialized so commands stay ordered.
+- [ ] Memory/VRAM profiling on the RTX 4050 target machine.
+- [ ] CPU fallback benchmark for local ASR (Vosk) documented with numbers.
+
+---
+
+## Phase 9 — Verification status
+
+| Suite | Result |
+| --- | --- |
+| Backend pytest | 84 passed |
+| Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
+| .NET `Kai.Core.Tests` | 40 passed |
+| Tauri `cargo check` | pass (CI builds frontend first) |
+| Real multilingual audio evaluation | **not automated yet** — no licensed recorded corpus committed |
+
+---
+
+## Next priorities (ordered)
+
+1. Local streaming ASR evaluation (faster-whisper large-v3 int8 vs. Vosk) on the
+   target laptop; add a benchmark script with WER/CER on a small licensed corpus.
+2. True partial decoding instead of periodic re-transcription.
+3. Structured intent/correction layer with golden tests.
+4. Task-level verifiers and pause/resume.
+5. UI status chip set for transcribing/planning/executing/verifying.

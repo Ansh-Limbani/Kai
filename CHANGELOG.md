@@ -2,6 +2,23 @@
 
 All notable changes to KAI Desktop are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Mid-Clause Utterance Continuation**: When a finalized transcript still sounds unfinished ("...and", "...અને", "...और", trailing comma/ellipsis, dangling preposition/determiner), KAI now holds the audio for a configurable window (default 2.6 s) instead of executing a partial command. If the user resumes, the held audio is merged and transcribed as one complete utterance; if the window expires, the held text executes so nothing is silently lost.
+- **Live Partial Transcription**: In-progress speech is transcribed and shown in the chat header (`voice_partial_transcript`) on a throttle. Partials are display-only and are never dispatched as commands. Toggle: `voice.partial_transcripts`.
+- **Configurable Endpointing**: `voice.silence_tolerance_ms` (default 880 ms) and `voice.max_utterance_seconds` (default 20 s), exposed in Settings → Voice with explanatory sliders.
+- **Duplicate Utterance Suppression**: Identical final transcripts repeated within 2.5 s are ignored with a visible status, preventing double execution from overlapping STT windows.
+- `backend/kai_backend/voice/utterance.py`: pure, tested helpers for clause-completeness detection (English/Gujarati/Hindi + romanized), word-level overlap merging, and dedupe keys.
+- `docs/IMPLEMENTATION_CHECKLIST.md`: audited phase tracker with verified status and known limits.
+
+### Changed
+- Voice command execution now funnels through one path (`_execute_or_hold` → `_execute_command`) so wake-window and wake-word-gated commands share dedupe, holding, and transcript broadcasting behavior.
+- Wake-word follow-up window stays open while a mid-clause utterance is held, so resumed speech is not rejected by the wake gate.
+
+### Tests
+- Added `backend/tests/test_utterance.py` (27 tests). Backend suite: **84 passed**.
+
 ## [v1.1.0] - 2026-12-07
 
 ### Added

@@ -428,6 +428,64 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
             <div>
               <div className="flex justify-between text-slate-300 mb-1">
+                <span>End-of-Speech Silence</span>
+                <span className="text-amber-300">{settings.voice.silence_tolerance_ms ?? 880} ms</span>
+              </div>
+              <input
+                type="range"
+                min={400}
+                max={2000}
+                step={20}
+                value={settings.voice.silence_tolerance_ms ?? 880}
+                onChange={(e) =>
+                  update({ voice: { ...settings.voice, silence_tolerance_ms: Number(e.target.value) } })
+                }
+                className="w-full accent-amber-500"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                How long KAI waits through silence before finalizing what you said. Higher = more patience.
+              </p>
+            </div>
+
+            <div>
+              <div className="flex justify-between text-slate-300 mb-1">
+                <span>Mid-Sentence Continuation Wait</span>
+                <span className="text-amber-300">{settings.voice.continuation_pause_ms ?? 2600} ms</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={5000}
+                step={100}
+                value={settings.voice.continuation_pause_ms ?? 2600}
+                onChange={(e) =>
+                  update({ voice: { ...settings.voice, continuation_pause_ms: Number(e.target.value) } })
+                }
+                className="w-full accent-amber-500"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                If a sentence sounds unfinished ("...and", "...અને"), KAI waits this long for you to continue instead
+                of acting early. 0 disables it.
+              </p>
+            </div>
+
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer sm:col-span-2">
+              <div>
+                <div className="text-slate-100 font-medium">Live Partial Transcription</div>
+                <div className="text-[11px] text-slate-400">
+                  Show words while you are still speaking. Partials are display-only and never executed as commands.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.voice.partial_transcripts ?? true}
+                onChange={(e) => update({ voice: { ...settings.voice, partial_transcripts: e.target.checked } })}
+                className="accent-amber-500 w-4 h-4 shrink-0"
+              />
+            </label>
+
+            <div>
+              <div className="flex justify-between text-slate-300 mb-1">
                 <span>Speech Speed</span>
                 <span className="text-amber-300">{settings.voice.tts_speed.toFixed(2)}x</span>
               </div>

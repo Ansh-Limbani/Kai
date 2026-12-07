@@ -105,6 +105,17 @@ class VoiceSettings(BaseModel):
     wake_word_sensitivity: float = Field(default=0.65, ge=0.1, le=1.0)
     stt_engine: str = "auto"  # auto | groq | vosk | windows
     stt_language: str = "auto"  # auto | gu_en | gu | hi | en
+    # Endpointing: how much trailing silence confirms the user finished speaking.
+    silence_tolerance_ms: int = Field(default=880, ge=400, le=4000)
+    # When a transcript ends mid-clause ("...and", "...અને", ", ..."), wait this
+    # long for the speaker to continue instead of executing a partial command.
+    # 0 disables continuation holding.
+    continuation_pause_ms: int = Field(default=2600, ge=0, le=8000)
+    # Live partial transcription while the user is still speaking (display only;
+    # partials are never executed).
+    partial_transcripts: bool = True
+    # Hard cap on a single utterance so a noisy room cannot hold it open forever.
+    max_utterance_seconds: float = Field(default=20.0, ge=4.0, le=60.0)
     tts_enabled: bool = True
     tts_muted: bool = False
     speak_text_replies: bool = True

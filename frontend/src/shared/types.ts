@@ -52,6 +52,14 @@ export interface VoiceSettings {
   stt_engine: "auto" | "groq" | "vosk" | "windows";
   /** Speech recognition mode: 'auto' | 'gu_en' | 'gu' | 'hi' | 'en'. */
   stt_language?: "auto" | "gu_en" | "gu" | "hi" | "en" | string;
+  /** Trailing-silence tolerance before an utterance is finalized (ms). */
+  silence_tolerance_ms?: number;
+  /** Extra wait for the speaker to finish a mid-clause sentence (ms, 0 disables). */
+  continuation_pause_ms?: number;
+  /** Show live partial transcription while speaking (display only). */
+  partial_transcripts?: boolean;
+  /** Hard cap for a single spoken utterance. */
+  max_utterance_seconds?: number;
   tts_enabled: boolean;
   tts_muted: boolean;
   speak_text_replies: boolean;
