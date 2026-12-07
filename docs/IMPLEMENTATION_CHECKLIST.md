@@ -142,6 +142,9 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 - [x] **Document reading**: `read_document` extracts text from `.docx` (stdlib only),
       `.pdf` (optional `[docs]` extra), and plain-text/Markdown/code files, with
       truncation limits and explicit errors for image-only or unsupported files.
+- [x] **Archive and duplicate tools**: SHA-256 duplicate detection with wasted-space
+      totals, `.zip`/`.tar(.gz)` creation that refuses to overwrite, and extraction
+      with zip-slip protection. Duplicate scans skip build/dependency folders.
 - [x] Shell blocklist and controlled shell execution; no raw speech → shell.
 - [x] **Risk tiers**: every tool call is classified low/medium/high/critical
       (`classify_tool_risk`), with escalation from arguments (force/overwrite,
@@ -205,7 +208,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 200 passed |
+| Backend pytest | 160 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

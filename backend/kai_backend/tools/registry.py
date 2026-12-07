@@ -34,10 +34,13 @@ from .computer_control import (
     wait_seconds,
 )
 from .filesystem import (
+    compress_archive,
     copy_path_verified,
     create_directory,
     edit_text_file_controlled,
+    extract_archive,
     file_info,
+    find_duplicate_files,
     grep_files,
     inspect_project_dir,
     list_directory,
@@ -411,6 +414,52 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "max_pages": {"type": "integer", "description": "Maximum PDF pages to extract (default 60)."},
                 },
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_duplicates",
+            "description": "Find byte-identical duplicate files under a folder, grouped by SHA-256, with wasted space totals.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Folder to scan."},
+                    "min_bytes": {"type": "integer", "description": "Ignore files smaller than this (default 1)."},
+                    "limit": {"type": "integer", "description": "Maximum duplicate groups to return (default 50)."},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compress_archive",
+            "description": "Create a .zip or .tar(.gz) archive from one or more files/folders. Refuses to overwrite an existing archive.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "Files or folders to include."},
+                    "destination": {"type": "string", "description": "Archive path ending in .zip, .tar, .tar.gz, or .tgz."},
+                },
+                "required": ["paths", "destination"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "extract_archive",
+            "description": "Extract a .zip or .tar archive into a destination folder, skipping path-traversal entries.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "archive_path": {"type": "string"},
+                    "destination": {"type": "string"},
+                },
+                "required": ["archive_path", "destination"],
             },
         },
     },
@@ -1071,6 +1120,7 @@ _SPECIALIST_TOOL_GROUPS: dict[str, set[str]] = {
     },
     "code_researcher": {
         "inspect_project", "manage_projects", "list_directory", "search_files", "grep_files", "read_file", "read_document",
+        "find_duplicates", "compress_archive", "extract_archive",
         "file_info", "write_file", "edit_file", "copy_path", "move_path", "rename_path",
         "create_directory", "open_folder", "launch_terminal", "run_shell_command", "run_workflow",
     },
@@ -1084,6 +1134,7 @@ _SPECIALIST_TOOL_GROUPS: dict[str, set[str]] = {
     },
     "workflow_runner": {
         "find_tasks", "list_tasks", "cancel_task", "pause_task", "resume_task", "schedule_timer", "list_workflows",
+        "find_duplicates", "compress_archive", "extract_archive",
         "run_workflow", "manage_projects", "get_system_info", "control_media", "remember_fact", "forget_fact",
         "get_clipboard", "set_clipboard", "launch_application",
         "teach_kai", "train_kai_from_ai", "export_finetune_dataset", "training_status",
@@ -1131,7 +1182,10 @@ def select_tools_for_query(
             "git", "todo", "repo", "src", "backend", "frontend", "workspace",
             "downloads", "desktop", "documents", "pictures",
             "document", "pdf", "docx", "word file", "resume", "report", "summarize file",
+            "zip", "unzip", "archive", "compress", "extract", "duplicate", "duplicates", "same file",
+            "ઝિપ", "અનઝિપ", "આર્કાઇવ", "કમ્પ્રેસ", "એક્સટ્રેક્ટ", "ડુપ્લિકેટ", "એકસરખી ફાઇલ",
             "પ્રોજેક્ટ", "ફાઈલ", "ફાઇલ", "ફોલ્ડર", "કોડ", "ટર્મિનલ", "ડાઉનલોડ", "ડાઉનલોડ્સ", "ડેસ્કટોપ", "ડોક્યુમેન્ટ", "પિક્ચર્સ",
+            "ज़िप", "संग्रह", "डुप्लिकेट",
             "दस्तावेज़", "पीडीएफ", "रिपोर्ट",
             "प्रोजेक्ट", "फ़ाइल", "फोल्डर", "कोड",
         )),
@@ -1383,6 +1437,19 @@ class ToolExecutor:
                 max_chars=int(args.get("max_chars", 20000)),
                 max_pages=int(args.get("max_pages", 60)),
             )
+        if name == "find_duplicates":
+            return find_duplicate_files(
+                str(args.get("path", "")),
+                min_bytes=int(args.get("min_bytes", 1)),
+                limit=int(args.get("limit", 50)),
+            )
+        if name == "compress_archive":
+            raw_paths = args.get("paths") or []
+            if isinstance(raw_paths, str):
+                raw_paths = [raw_paths]
+            return compress_archive([str(p) for p in raw_paths], str(args.get("destination", "")))
+        if name == "extract_archive":
+            return extract_archive(str(args.get("archive_path", "")), str(args.get("destination", "")))
         if name == "prepare_and_send_to_antigravity":
             goal_text = str(args.get("goal", ""))
             proj_arg = args.get("project")

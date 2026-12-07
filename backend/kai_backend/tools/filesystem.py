@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import fnmatch
+import hashlib
 import html
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -283,6 +285,223 @@ def read_document(path_str: str, *, max_chars: int = 20000, max_pages: int = 60)
         "truncated": truncated,
         "content": text[:limit],
         "message": f"Extracted {min(len(text), limit)} characters from {path.name}." + (" Content truncated." if truncated else ""),
+    }
+
+
+def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_duplicate_files(path_str: str, *, min_bytes: int = 1, limit: int = 50) -> dict[str, Any]:
+    """Find byte-identical files under a folder, grouped by SHA-256."""
+    root = Path(path_str.strip().strip('"'))
+    if not root.exists() or not root.is_dir():
+        return {"ok": False, "error": f"Folder not found: {root}"}
+    by_size: dict[int, list[Path]] = {}
+    scanned = 0
+    skipped_dirs = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        kept: list[str] = []
+        for name in dirnames:
+            if name in SKIP_DIRS or name.startswith(".git"):
+                skipped_dirs += 1
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+        for name in filenames:
+            candidate = Path(dirpath) / name
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                size = candidate.stat().st_size
+            except OSError:
+                continue
+            if size < max(1, int(min_bytes)):
+                continue
+            by_size.setdefault(size, []).append(candidate)
+            scanned += 1
+
+    groups: list[dict[str, Any]] = []
+    for size, files in by_size.items():
+        if len(files) < 2:
+            continue
+        hashed: dict[str, list[str]] = {}
+        for file_path in files:
+            try:
+                hashed.setdefault(_sha256_file(file_path), []).append(str(file_path))
+            except OSError:
+                continue
+        for digest, members in hashed.items():
+            if len(members) < 2:
+                continue
+            groups.append(
+                {
+                    "sha256": digest,
+                    "size_bytes": size,
+                    "wasted_bytes": size * (len(members) - 1),
+                    "files": members[:20],
+                    "file_count": len(members),
+                }
+            )
+    groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
+    limited = groups[: max(1, int(limit))]
+    return {
+        "ok": True,
+        "root": str(root.resolve()),
+        "scanned_files": scanned,
+        "duplicate_groups": len(groups),
+        "duplicate_files": sum(g["file_count"] for g in groups),
+        "wasted_bytes": sum(g["wasted_bytes"] for g in groups),
+        "groups": limited,
+        "truncated": len(groups) > len(limited),
+        "skipped_dirs": skipped_dirs,
+        "message": f"Found {len(groups)} duplicate group(s) across {scanned} files.",
+    }
+
+
+def _archive_members(paths: list[Path], base: Path) -> list[tuple[Path, str]]:
+    members: list[tuple[Path, str]] = []
+    for item in paths:
+        if item.is_dir():
+            for dirpath, _, filenames in os.walk(item):
+                for name in filenames:
+                    file_path = Path(dirpath) / name
+                    arcname = str(Path(item.name) / file_path.relative_to(item))
+                    members.append((file_path, arcname))
+        else:
+            try:
+                arcname = str(item.relative_to(base))
+            except ValueError:
+                arcname = item.name
+            members.append((item, arcname))
+    return members
+
+
+def compress_archive(paths: list[str], destination: str) -> dict[str, Any]:
+    """Create a .zip or .tar(.gz) archive from files/folders."""
+    clean_paths = [Path(p.strip().strip('"')) for p in (paths or []) if str(p).strip()]
+    if not clean_paths:
+        return {"ok": False, "error": "No files or folders were provided."}
+    missing = [str(p) for p in clean_paths if not p.exists()]
+    if missing:
+        return {"ok": False, "error": f"Path(s) not found: {', '.join(missing[:3])}"}
+    dest = Path(destination.strip().strip('"'))
+    suffix = dest.suffix.lower()
+    if suffix == ".gz" and not str(dest).lower().endswith(".tar.gz"):
+        dest = dest.with_suffix(".tar.gz")
+        suffix = ".gz"
+    elif suffix not in (".zip", ".tar", ".gz", ".tgz"):
+        dest = dest.with_suffix(dest.suffix + ".zip" if dest.suffix else ".zip")
+        suffix = ".zip"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        return {"ok": False, "error": f"Archive already exists: {dest}. Choose a new name or remove it first."}
+    try:
+        base = Path(os.path.commonpath([str(p.resolve()) for p in clean_paths]))
+        if base.is_file():
+            base = base.parent
+    except ValueError:
+        base = clean_paths[0].parent
+    members = _archive_members(clean_paths, base)
+    try:
+        if suffix == ".zip":
+            with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for file_path, arcname in members:
+                    if file_path.resolve() == dest.resolve():
+                        continue
+                    archive.write(file_path, arcname)
+        elif suffix == ".tgz" or str(dest).lower().endswith(".tar.gz"):
+            with tarfile.open(dest, "w:gz") as archive:
+                for file_path, arcname in members:
+                    if file_path.resolve() == dest.resolve():
+                        continue
+                    archive.add(file_path, arcname=arcname)
+        else:
+            with tarfile.open(dest, "w") as archive:
+                for file_path, arcname in members:
+                    if file_path.resolve() == dest.resolve():
+                        continue
+                    archive.add(file_path, arcname=arcname)
+    except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        return {"ok": False, "error": f"Could not create archive: {exc}"}
+    if not dest.exists() or dest.stat().st_size == 0:
+        return {"ok": False, "error": "Archive creation could not be verified."}
+    return {
+        "ok": True,
+        "path": str(dest.resolve()),
+        "files": len(members),
+        "size_bytes": dest.stat().st_size,
+        "message": f"Created {dest.name} with {len(members)} file(s).",
+    }
+
+
+def _safe_extract_target(destination: Path, member_name: str) -> Path | None:
+    normalized = member_name.replace("\\", "/").lstrip("/")
+    if not normalized or normalized.startswith("../") or "/../" in normalized or re.match(r"^[A-Za-z]:", normalized):
+        return None
+    target = (destination / normalized).resolve()
+    try:
+        target.relative_to(destination.resolve())
+    except ValueError:
+        return None
+    return target
+
+
+def extract_archive(archive_path: str, destination: str) -> dict[str, Any]:
+    """Extract a .zip/.tar archive with zip-slip protection."""
+    source = Path(archive_path.strip().strip('"'))
+    if not source.exists() or not source.is_file():
+        return {"ok": False, "error": f"Archive not found: {source}"}
+    dest = Path(destination.strip().strip('"'))
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted = 0
+    skipped: list[str] = []
+    try:
+        if source.suffix.lower() == ".zip":
+            with zipfile.ZipFile(source) as archive:
+                for info in archive.infolist():
+                    target = _safe_extract_target(dest, info.filename)
+                    if target is None:
+                        skipped.append(info.filename)
+                        continue
+                    if info.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(info) as src, target.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+                    extracted += 1
+        else:
+            with tarfile.open(source) as archive:
+                for member in archive.getmembers():
+                    target = _safe_extract_target(dest, member.name)
+                    if target is None or not (member.isfile() or member.isdir()):
+                        if target is None:
+                            skipped.append(member.name)
+                        continue
+                    if member.isdir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source_file = archive.extractfile(member)
+                    if source_file is None:
+                        continue
+                    with source_file, target.open("wb") as out:
+                        shutil.copyfileobj(source_file, out)
+                    extracted += 1
+    except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        return {"ok": False, "error": f"Could not extract archive: {exc}"}
+    return {
+        "ok": True,
+        "path": str(dest.resolve()),
+        "extracted_files": extracted,
+        "skipped_unsafe": skipped[:10],
+        "message": f"Extracted {extracted} file(s) to {dest.resolve()}."
+        + (f" Skipped {len(skipped)} unsafe path(s)." if skipped else ""),
     }
 
 
