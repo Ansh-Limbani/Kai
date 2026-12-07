@@ -47,6 +47,51 @@ def test_unknown_tool_defaults_to_medium() -> None:
     assert classify_tool_risk("some_future_tool") is RiskLevel.MEDIUM
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "powershell -EncodedCommand SQBFAFgA",
+        "powershell.exe -enc SQBFAFgA",
+        "powershell -WindowStyle Hidden -Command whoami",
+        "[Convert]::FromBase64String('aGVsbG8=') | iex",
+        "Invoke-Expression $payload",
+        "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v x /d evil.exe",
+        "reg import settings.reg",
+        "regedit /s silent.reg",
+        "sc create evilsvc binPath= C:\\evil.exe",
+        "sc.exe delete evilsvc",
+        "schtasks /create /tn evil /tr evil.exe /sc onlogon",
+        "net user hacker Passw0rd! /add",
+        "net localgroup administrators hacker /add",
+        "wmic process call create notepad.exe",
+        "New-Service -Name evil -BinaryPathName C:\\evil.exe",
+        "Register-ScheduledTask -TaskName evil -Action $a",
+    ],
+)
+def test_obfuscated_and_system_change_commands_are_blocked(command: str) -> None:
+    from kai_backend.security import is_shell_command_blocked
+
+    assert is_shell_command_blocked(command) is True
+    assert classify_tool_risk("run_shell_command", {"command": command}) is RiskLevel.CRITICAL
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python build.py --encoding utf-8",
+        "echo complex",
+        "python -c \"print('disc create')\"",
+        "net use Z: \\\\server\\share",
+        "git status",
+        "pip install requests",
+    ],
+)
+def test_normal_commands_are_not_false_positives(command: str) -> None:
+    from kai_backend.security import is_shell_command_blocked
+
+    assert is_shell_command_blocked(command) is False
+
+
 @pytest.mark.asyncio
 async def test_critical_operation_refused_and_audited(tmp_path: Path) -> None:
     db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)

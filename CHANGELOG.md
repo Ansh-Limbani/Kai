@@ -32,6 +32,8 @@ All notable changes to KAI Desktop are documented in this file.
 - `backend/kai_backend/voice/utterance.py`: pure, tested helpers for clause-completeness detection (English/Gujarati/Hindi + romanized), word-level overlap merging, and dedupe keys.
 - `docs/IMPLEMENTATION_CHECKLIST.md`: audited phase tracker with verified status and known limits.
 
+### Security
+- **Shell Policy Hardening**: blocks encoded/obfuscated PowerShell (`-EncodedCommand`, `IEX`, `FromBase64String`, hidden-window launches), registry modifications, service creation/deletion, scheduled-task creation, local account/group changes, and WMI process creation. Multi-word patterns are boundary-anchored so ordinary commands (`git status`, `--encoding utf-8`, paths containing `disc create`) are not false positives. Blocked commands are critical-risk and refused even in autonomous mode.
 ### Changed
 - **Microphone Picker UX**: the settings list can be refreshed, shows a scanning state, preserves a saved device that is temporarily undetected, and surfaces enumeration errors instead of silently showing an empty dropdown. No microphone is opened by the picker.
 - Voice command execution now funnels through one path (`_execute_or_hold` → `_execute_command`) so wake-window and wake-word-gated commands share dedupe, holding, and transcript broadcasting behavior.

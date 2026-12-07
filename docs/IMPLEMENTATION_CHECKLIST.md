@@ -159,6 +159,10 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       totals, `.zip`/`.tar(.gz)` creation that refuses to overwrite, and extraction
       with zip-slip protection. Duplicate scans skip build/dependency folders.
 - [x] Shell blocklist and controlled shell execution; no raw speech → shell.
+      Blocks obfuscated payloads (`-EncodedCommand`, `IEX`, `FromBase64String`, hidden
+      PowerShell) and system changes (registry add/import, services, scheduled tasks,
+      local user/group changes, WMI process creation) with precise patterns that do
+      not flag normal commands like `git status` or `--encoding`.
 - [x] **Risk tiers**: every tool call is classified low/medium/high/critical
       (`classify_tool_risk`), with escalation from arguments (force/overwrite,
       system paths, blocked shell fragments). Critical operations are refused with a
@@ -224,7 +228,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 184 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
+| Backend pytest | 206 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive/verification/timer work) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

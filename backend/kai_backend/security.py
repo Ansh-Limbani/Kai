@@ -175,6 +175,9 @@ BLOCKED_SHELL_FRAGMENTS = (
     "rmdir /s",
     "rd /s",
     "reg delete",
+    "new-service",
+    "set-service",
+    "register-scheduledtask",
     "takeown",
     "icacls",
     "cipher /w",
@@ -182,12 +185,29 @@ BLOCKED_SHELL_FRAGMENTS = (
     "vssadmin delete",
 )
 
+# Regex checks catch multi-word/obfuscated forms that a substring list would miss.
+BLOCKED_SHELL_PATTERNS = (
+    r"(?:^|[\s;&|])-enc(?:odedcommand)?\b",
+    r"\bfrombase64string\b",
+    r"\binvoke-expression\b",
+    r"(?:^|[\s;&|])iex(?:[\s(]|$)",
+    r"\bpowershell(?:\.exe)?\b[^\n]*\s-(?:w|windowstyle)\s+hidden\b",
+    r"(?:^|[\s;&|])reg(?:\.exe)?\s+(?:add|import)\b",
+    r"(?:^|[\s;&|])regedit(?:\.exe)?\s+/s\b",
+    r"(?:^|[\s;&|])sc(?:\.exe)?\s+(?:create|config|delete)\b",
+    r"(?:^|[\s;&|])schtasks(?:\.exe)?\s+/(?:create|change)\b",
+    r"(?:^|[\s;&|])net(?:\.exe)?\s+(?:user|localgroup)\b",
+    r"\bwmic(?:\.exe)?\b[^\n]*\bcall\s+create\b",
+)
+
 
 def is_shell_command_blocked(command: str) -> bool:
     normalized = re.sub(r"\s+", " ", (command or "").strip().lower())
     if not normalized:
         return True
-    return any(fragment in normalized for fragment in BLOCKED_SHELL_FRAGMENTS)
+    if any(fragment in normalized for fragment in BLOCKED_SHELL_FRAGMENTS):
+        return True
+    return any(re.search(pattern, normalized) for pattern in BLOCKED_SHELL_PATTERNS)
 
 
 def check_permission(tool_name: str, permissions: PermissionProfile) -> str | None:
