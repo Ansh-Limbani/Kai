@@ -1,0 +1,38 @@
+{"text": "no, I meant Chrome not Edge", "intent": "correction"}
+{"text": "I said open Notepad, not Word", "intent": "correction"}
+{"text": "that's not what I asked, use the other folder", "intent": "correction"}
+{"text": "open the report file instead", "intent": "correction"}
+{"text": "change it to 5 minutes", "intent": "correction"}
+{"text": "Chrome ni badle Firefox kholo", "intent": "correction"}
+{"text": "em nahi, biju file kholo", "intent": "correction"}
+{"text": "5 minute ki jagah 10 minute karo", "intent": "correction"}
+{"text": "Chrome ના બદલે Firefox ખોલો", "intent": "correction"}
+{"text": "पांच मिनट की जगह दस मिनट करो", "intent": "correction"}
+{"text": "यह नहीं, दूसरी फाइल खोलो", "intent": "correction"}
+{"text": "cancel the last task", "intent": "cancellation"}
+{"text": "never mind, forget it", "intent": "cancellation"}
+{"text": "stop it", "intent": "cancellation"}
+{"text": "છોડ દો", "intent": "cancellation"}
+{"text": "रद्द करो", "intent": "cancellation"}
+{"text": "radd karo", "intent": "cancellation"}
+{"text": "yes", "intent": "confirmation"}
+{"text": "ok", "intent": "confirmation"}
+{"text": "approved", "intent": "confirmation"}
+{"text": "go ahead", "intent": "confirmation"}
+{"text": "do it", "intent": "confirmation"}
+{"text": "allow all", "intent": "confirmation"}
+{"text": "what is the weather today?", "intent": "question"}
+{"text": "how do I rename a file?", "intent": "question"}
+{"text": "explain floating point", "intent": "question"}
+{"text": "કેવી રીતે ફાઇલ રીનેઇમ કરું?", "intent": "question"}
+{"text": "क्या मौसम है?", "intent": "question"}
+{"text": "open chrome", "intent": "command"}
+{"text": "set a timer for 5 minutes", "intent": "command"}
+{"text": "play some music", "intent": "command"}
+{"text": "take a screenshot", "intent": "command"}
+{"text": "Chrome kholo", "intent": "command"}
+{"text": "5 minute nu timer lagav", "intent": "command"}
+{"text": "क्रोम खोलो", "intent": "command"}
+{"text": "stop the music", "intent": "command"}
+{"text": "notepad kholo", "intent": "command"}
+{"text": "open Chrome and search for notes", "intent": "command"}

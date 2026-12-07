@@ -19,7 +19,7 @@ This file exists so work can resume after a context reset without repeating the 
 | Gujarati intent classifier (bundled, 83.3% validation) | `backend/kai_backend/data/kai_gujarati_intent_model.json`, `training.py` | [x] |
 | TTS (Edge neural + SAPI fallback, Gujarati voices) | `voice/engine.py` | [x] |
 | Windows automation (apps, files, UIA, system, workflows) | `backend/kai_backend/tools/` | [x] |
-| Task orchestration + verification | `backend/kai_backend/tasks.py`, `subworkers.py` | [~] |
+| Task orchestration + verification | `backend/kai_backend/tasks.py`, `subworkers.py`, `verification.py` | [x] |
 | Permissions / confirmation / audit / emergency stop | `backend/kai_backend/security.py` | [x] |
 | Memory (conversations, tasks, preferences) | `database.py`, `memory.py` | [x] |
 | UI (main app, settings, corner companion) | `frontend/src/` | [x] |
@@ -102,7 +102,11 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       `question` / `command`) in `backend/kai_backend/intent.py`, with tests.
 - [ ] Full structured intent taxonomy is still LLM-driven; the hint layer does not
       route or block on its own.
-- [ ] Dedicated evaluation set for correction handling.
+- [x] **Correction evaluation set**: `eval/intent_corrections.jsonl` (38 curated
+      English/Gujarati/Hindi + romanized cases) and
+      `python -m kai_backend.eval_intent` report per-label recall and mistakes.
+      A pytest gate fails if overall text accuracy drops below 90% or correction
+      recall below 85%. This is text-level evidence, not audio accuracy.
 
 ---
 
@@ -127,11 +131,6 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       the next launch; reminders older than 7 days expire instead of surprising the
       user. Cancelling a task marks its timer cancelled, and fired/failed/expired
       states are recorded.
-- [~] Verification exists per-tool (verified file moves, UIA checks), a
-      `begin_verification` phase exists in the manager, and multi-action batches now
-      run through `backend/kai_backend/verification.py`: filesystem effects are
-      confirmed on disk, launches require a confirmed window, and a batch with no
-      verified action is FAILED rather than completed.
 - [x] **Per-tool verifier registry** (`verification.py`): write checks file content
       matches, copy compares SHA-256, move/rename require the source to be gone,
       archives are opened to prove they are readable, extraction requires files on
@@ -228,7 +227,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 206 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive/verification/timer work) |
+| Backend pytest | 210 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive/verification/timer work) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

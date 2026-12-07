@@ -5,6 +5,7 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Intent Evaluation Harness**: `eval/intent_corrections.jsonl` with 38 curated English/Gujarati/Hindi and romanized cases, plus `python -m kai_backend.eval_intent` for per-label recall and mistake reporting. A pytest gate enforces ≥90% text accuracy and ≥85% correction recall. This measures text hints only, not audio accuracy.
 - **Per-Tool Verification Registry**: post-conditions are now checked by registered verifiers instead of trusting `ok: true`. Writes compare file content, copies compare SHA-256 hashes, moves/renames require the source to be gone, archives are opened to prove readability, extraction requires files on disk, and shell/unknown tools stay unverified without independent proof.
 - **Durable Reminders**: timers now store their absolute due time and re-arm when KAI restarts. Overdue reminders fire once on the next launch; reminders older than seven days expire. Cancelling a task marks its timer cancelled, and fired/failed/expired states are recorded.
 - **Transient-Failure Retry**: idempotent read-only tools retry timeouts, busy devices, rate limits, and connection resets up to three times with exponential backoff (0.5s, 1s). Side-effecting tools are never retried. Records carry the attempt count and a `tool_call_retried` event is broadcast for observability.
