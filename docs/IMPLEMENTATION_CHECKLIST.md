@@ -152,7 +152,9 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       tokens and card numbers are replaced with `[REDACTED]` before a chat message or
       memory row is stored (English/Gujarati/Hindi phrasing + common token formats).
 - [x] Audit trail + emergency stop.
-- [~] GPU metrics are not collected (CPU/RAM/disk are).
+- [x] **GPU metrics**: `get_system_info` reports NVIDIA utilization, VRAM, and
+      temperature via `nvidia-smi`; reports unavailability honestly when the driver or
+      command is missing. CPU/RAM/disk/battery are also included.
 - [ ] Registry/service changes intentionally unsupported (high-risk policy).
 
 ---
@@ -203,7 +205,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 194 passed |
+| Backend pytest | 200 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

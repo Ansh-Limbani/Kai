@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import string
+import subprocess
 import time
 from datetime import datetime
 from typing import Any
@@ -111,6 +112,49 @@ class _SYSTEM_POWER_STATUS(ctypes.Structure):
     ]
 
 
+def _collect_gpu_info() -> dict[str, Any]:
+    """Query NVIDIA GPUs through nvidia-smi. Never fabricates values."""
+    try:
+        completed = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except FileNotFoundError:
+        return {"available": False, "reason": "nvidia-smi not installed"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"available": False, "reason": str(exc)[:200]}
+    if completed.returncode != 0:
+        return {"available": False, "reason": (completed.stderr or "nvidia-smi failed").strip()[:200]}
+
+    gpus: list[dict[str, Any]] = []
+    for line in (completed.stdout or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5 or not parts[0]:
+            continue
+        try:
+            gpus.append(
+                {
+                    "name": parts[0],
+                    "utilization_percent": int(float(parts[1])),
+                    "memory_used_mb": int(float(parts[2])),
+                    "memory_total_mb": int(float(parts[3])),
+                    "temperature_c": int(float(parts[4])),
+                }
+            )
+        except ValueError:
+            continue
+    if not gpus:
+        return {"available": False, "reason": "nvidia-smi returned no readable GPU rows"}
+    return {"available": True, "gpus": gpus}
+
+
 def get_system_info() -> dict[str, Any]:
     """Return local Windows time, CPU count, RAM usage, disk free space, and battery status."""
     info: dict[str, Any] = {
@@ -161,6 +205,7 @@ def get_system_info() -> dict[str, Any]:
             except OSError:
                 continue
     info["disks"] = disks
+    info["gpu"] = _collect_gpu_info()
     return info
 
 
