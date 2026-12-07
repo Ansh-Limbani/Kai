@@ -31,6 +31,7 @@ from .subworkers import (
 from .tasks import TaskManager
 from .tools.registry import OPENAI_TOOLS_SCHEMA, ToolExecutor, select_tools_for_query
 from .training import IndicTrainingEngine
+from .verification import verify_tool_results
 
 VISION_MODEL_HINTS = (
     "vision",
@@ -1129,12 +1130,24 @@ class AiOrchestrator:
                 batch_records = [await _run_one_tool(0, tool_calls[0])]
 
             if batch_task_id:
-                ok_count = sum(1 for r in batch_records if (r.get("result") or {}).get("ok") is not False)
-                await self.tasks.complete_task(
-                    batch_task_id,
-                    f"Finished {ok_count}/{len(batch_records)} actions.",
-                    bubble_message=f"Completed {ok_count}/{len(batch_records)} tasks.",
-                )
+                report = verify_tool_results(batch_records)
+                await self.tasks.begin_verification(batch_task_id, detail=report.detail())
+                if report.verified == 0:
+                    await self.tasks.fail_task(
+                        batch_task_id,
+                        f"No action could be verified ({report.detail()}).",
+                    )
+                elif report.failed or report.unverified:
+                    await self.tasks.mark_blocked(
+                        batch_task_id,
+                        f"{report.detail()}. Some actions need a retry or your input.",
+                    )
+                else:
+                    await self.tasks.complete_task(
+                        batch_task_id,
+                        f"Verified {report.verified}/{report.total} actions.",
+                        bubble_message=f"Completed and verified {report.verified}/{report.total} tasks.",
+                    )
 
             circuit_break_msg = ""
             for tc, record in zip(tool_calls, batch_records):

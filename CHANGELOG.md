@@ -5,6 +5,7 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Post-Condition Verification for Multi-Action Tasks**: `backend/kai_backend/verification.py` checks real effects instead of trusting `ok: true` — file writes/copies/moves are confirmed on disk, app launches require a confirmed window, and explicit tool verification flags are honoured. Multi-action batches now pass through VERIFYING; zero verified actions marks the task FAILED, partial verification marks it BLOCKED with the counts, and only a fully verified batch completes.
 - **Task Pause / Resume**: `pause_task`, `resume_task` tools and `/api/tasks/{id}/pause|resume` endpoints. Long-running sub-workers block at explicit `wait_if_paused()` checkpoints between reasoning steps, so a pause is cooperative rather than an abrupt kill; resuming continues from the same step. Cancelling a paused task releases the gate and surfaces `TaskCancelledError`.
 - **Explicit Task State Machine**: `verifying`, `needs_approval`, `paused`, and `blocked` states alongside the existing `in_progress`/`completed`/`failed`/`cancelled`. `begin_verification()` transitions into VERIFYING before completion; `mark_needs_approval()` parks risky work until `resolve_approval()`; denial becomes `blocked` with a visible reason. Completed tasks record untouched steps as `skipped` instead of falsely marking them done.
 - **Task Card Controls**: pause/resume buttons and status-specific badges/icons for verifying, waiting-for-approval, paused, blocked, and skipped steps.

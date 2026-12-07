@@ -118,10 +118,13 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       (no false completion).
 - [x] Reaping/cleanup handles all active states, so a restart or "clear completed"
       cannot delete paused/blocked work.
-- [~] Verification exists per-tool (verified file moves, UIA checks) and a
-      `begin_verification` phase exists in the manager, but not every task type has an
-      automated post-condition verifier yet.
-- [ ] Task-level verifier registry (expected artifact/window/process per step).
+- [~] Verification exists per-tool (verified file moves, UIA checks), a
+      `begin_verification` phase exists in the manager, and multi-action batches now
+      run through `backend/kai_backend/verification.py`: filesystem effects are
+      confirmed on disk, launches require a confirmed window, and a batch with no
+      verified action is FAILED rather than completed.
+- [ ] Task-level verifier registry (expected artifact/window/process per step) beyond
+      the batch post-condition checks.
 - [ ] Retry policy with backoff for recoverable step failures.
 
 ---
