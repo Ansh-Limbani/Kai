@@ -143,6 +143,9 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       `.pdf` (optional `[docs]` extra), and plain-text/Markdown/code files, with
       truncation limits and explicit errors for image-only or unsupported files.
 - [x] Shell blocklist and controlled shell execution; no raw speech → shell.
+- [x] **Secret redaction at persistence**: passwords, OTPs, PINs, API keys, bearer
+      tokens and card numbers are replaced with `[REDACTED]` before a chat message or
+      memory row is stored (English/Gujarati/Hindi phrasing + common token formats).
 - [x] Audit trail + emergency stop.
 - [~] GPU metrics are not collected (CPU/RAM/disk are).
 - [ ] Registry/service changes intentionally unsupported (high-risk policy).
@@ -195,7 +198,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 149 passed |
+| Backend pytest | 173 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

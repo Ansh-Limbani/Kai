@@ -17,6 +17,7 @@ from .config import (
     get_app_data_dir,
     load_legacy_wpf_settings,
 )
+from .redaction import redact_secrets
 
 
 def utc_now() -> str:
@@ -350,6 +351,7 @@ class Database:
     ) -> dict[str, Any]:
         now = utc_now()
         mid = uuid.uuid4().hex[:14]
+        content = redact_secrets(content)
         with self.connect() as conn:
             conn.execute(
                 """

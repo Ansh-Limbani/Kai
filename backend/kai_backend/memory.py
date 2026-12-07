@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .database import Database
+from .redaction import redact_secrets
 
 
 class MemoryManager:
@@ -22,7 +23,7 @@ class MemoryManager:
         project_id: str | None = None,
         source: str = "assistant",
     ) -> dict[str, Any]:
-        return self.db.upsert_memory(key, content, scope=scope, project_id=project_id, source=source)
+        return self.db.upsert_memory(key, redact_secrets(content), scope=scope, project_id=project_id, source=source)
 
     def search(self, query: str = "", project_id: str | None = None) -> list[dict[str, Any]]:
         return self.db.list_memories(project_id=project_id, query=query)
