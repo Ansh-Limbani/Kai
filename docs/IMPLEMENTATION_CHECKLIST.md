@@ -132,8 +132,12 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       run through `backend/kai_backend/verification.py`: filesystem effects are
       confirmed on disk, launches require a confirmed window, and a batch with no
       verified action is FAILED rather than completed.
-- [ ] Task-level verifier registry (expected artifact/window/process per step) beyond
-      the batch post-condition checks.
+- [x] **Per-tool verifier registry** (`verification.py`): write checks file content
+      matches, copy compares SHA-256, move/rename require the source to be gone,
+      archives are opened to prove they are readable, extraction requires files on
+      disk, and windows/launches need a confirmed window. Shell commands and unknown
+      tools are `unverified` unless they provide their own proof, so a batch cannot
+      complete just because a command was issued.
 - [x] **Retry policy**: idempotent read-only tools are retried on transient errors
       (timeout, busy, rate limit, connection reset) up to 3 attempts with
       exponential backoff. Side-effecting tools (writes, moves, messages, clicks,
@@ -217,7 +221,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 175 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
+| Backend pytest | 184 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |
