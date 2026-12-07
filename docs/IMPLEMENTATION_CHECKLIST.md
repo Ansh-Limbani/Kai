@@ -143,6 +143,11 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       `.pdf` (optional `[docs]` extra), and plain-text/Markdown/code files, with
       truncation limits and explicit errors for image-only or unsupported files.
 - [x] Shell blocklist and controlled shell execution; no raw speech → shell.
+- [x] **Risk tiers**: every tool call is classified low/medium/high/critical
+      (`classify_tool_risk`), with escalation from arguments (force/overwrite,
+      system paths, blocked shell fragments). Critical operations are refused with a
+      `confirmation_blocked` event and an audit entry even in autonomous mode.
+      Confirmation dialogs show the risk level.
 - [x] **Secret redaction at persistence**: passwords, OTPs, PINs, API keys, bearer
       tokens and card numbers are replaced with `[REDACTED]` before a chat message or
       memory row is stored (English/Gujarati/Hindi phrasing + common token formats).
@@ -198,7 +203,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 173 passed |
+| Backend pytest | 194 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

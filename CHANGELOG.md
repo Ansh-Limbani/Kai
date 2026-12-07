@@ -5,6 +5,7 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Risk-Tiered Safety**: every tool is classified low/medium/high/critical with argument-based escalation (force/overwrite, Windows system paths, blocked shell fragments). Critical operations are refused with a `confirmation_blocked` event and an audit record even when autonomous mode is on. Confirmation dialogs display the risk level, and the UI shows a "Blocked for safety" notice.
 - **Secret Redaction**: passwords, OTPs, PINs, API keys, bearer tokens, and card numbers are replaced with `[REDACTED]` before chat messages or memory rows are persisted. Handles English, Gujarati, and Hindi phrasing plus common token formats (`sk-…`, `ghp_…`, `AIza…`, JWTs, AWS keys). Normal commands are left untouched.
 - **Microphone Recovery**: the capture loop is now supervised — if the input device is unplugged, busy, or PortAudio raises, KAI reconnects with bounded backoff (0.6s → 5s) instead of turning voice off until a manual restart. VAD state resets on reconnect, so stale partial audio can't be executed.
 - **Document Reading**: `read_document` tool extracts text from Word `.docx` (standard library only), PDF (optional `[docs]` extra), and text/Markdown/code files. Returns page/character counts, truncates safely, and reports image-only or unsupported files explicitly instead of pretending to read them.

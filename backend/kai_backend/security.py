@@ -12,9 +12,150 @@ from .database import Database, utc_now
 
 
 class RiskLevel(str, Enum):
-    SAFE = "safe"
-    CONFIRM = "confirm"
-    BLOCKED = "blocked"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+    # Backwards-compatible aliases for existing audit call sites.
+    SAFE = "low"
+    CONFIRM = "medium"
+    BLOCKED = "critical"
+
+
+# Tools with irreversible or system-damaging potential. Blocked even in
+# autonomous mode; there is no confirmation path.
+CRITICAL_TOOLS = frozenset(
+    {
+        "format_disk",
+        "modify_boot_config",
+        "disable_security_protection",
+        "delete_system_restore",
+        "uninstall_security_software",
+    }
+)
+
+_LOW_RISK_TOOLS = frozenset(
+    {
+        "launch_application",
+        "launch_terminal",
+        "list_installed_apps",
+        "list_running_apps",
+        "list_directory",
+        "list_windows",
+        "list_tasks",
+        "find_tasks",
+        "list_workflows",
+        "search_files",
+        "grep_files",
+        "read_file",
+        "read_document",
+        "file_info",
+        "inspect_project",
+        "open_folder_in_explorer",
+        "get_system_info",
+        "get_clipboard",
+        "get_running_apps",
+        "capture_screenshot",
+        "read_screen",
+        "analyze_screen_with_vision",
+        "control_media",
+        "schedule_timer",
+        "search_web",
+        "fetch_webpage",
+        "research_web",
+        "lookup_dictionary",
+        "sync_dictionaries",
+        "remember_fact",
+        "forget_fact",
+        "training_status",
+        "export_finetune_dataset",
+        "wait_seconds",
+        "restore_window",
+        "minimize_window",
+        "maximize_window",
+    }
+)
+
+_MEDIUM_RISK_TOOLS = frozenset(
+    {
+        "copy_path",
+        "rename_path",
+        "create_directory",
+        "open_url",
+        "control_window",
+        "tile_windows",
+        "click_ui_element",
+        "type_text",
+        "press_hotkey",
+        "scroll_screen",
+        "mouse_drag",
+        "run_ui_sequence",
+        "close_application",
+        "send_discord_dm",
+        "send_app_message",
+        "set_clipboard",
+        "ask_chatgpt",
+        "send_to_antigravity",
+        "prepare_and_send_to_antigravity",
+        "run_workflow",
+        "manage_projects",
+        "teach_kai",
+        "train_kai_from_ai",
+        "delete_task",
+        "cancel_task",
+        "pause_task",
+        "resume_task",
+    }
+)
+
+_HIGH_RISK_TOOLS = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "move_path",
+        "run_shell_command",
+    }
+)
+
+_SYSTEM_PATH_MARKERS = (
+    "c:\\windows",
+    "c:/windows",
+    "program files",
+    "programdata",
+    "\\system32",
+    "/system32",
+)
+
+
+def classify_tool_risk(tool_name: str, details: dict[str, Any] | None = None) -> RiskLevel:
+    """Map a tool call to a risk tier, escalating by arguments when relevant."""
+    name = (tool_name or "").strip()
+    args = details or {}
+    if name in CRITICAL_TOOLS:
+        return RiskLevel.CRITICAL
+    if name == "run_shell_command":
+        command = str(args.get("command") or args.get("cmd") or "")
+        if command and is_shell_command_blocked(command):
+            return RiskLevel.CRITICAL
+        return RiskLevel.HIGH
+    if name in _HIGH_RISK_TOOLS:
+        if name in ("write_file", "edit_file") and args.get("path"):
+            low_path = str(args["path"]).lower()
+            if any(marker in low_path for marker in _SYSTEM_PATH_MARKERS):
+                return RiskLevel.HIGH
+        return RiskLevel.HIGH
+    if name == "move_path" and args.get("overwrite"):
+        return RiskLevel.HIGH
+    if name == "close_application" and args.get("force"):
+        return RiskLevel.HIGH
+    if name in _MEDIUM_RISK_TOOLS:
+        if args.get("force") or args.get("overwrite") or args.get("permanent_delete"):
+            return RiskLevel.HIGH
+        return RiskLevel.MEDIUM
+    if name in _LOW_RISK_TOOLS:
+        return RiskLevel.LOW
+    # Unknown tools are treated as medium: never silently assume safety.
+    return RiskLevel.MEDIUM
 
 
 BLOCKED_SHELL_FRAGMENTS = (
@@ -139,6 +280,24 @@ class SecurityGate:
     ) -> dict[str, Any]:
         perms = self.db.get_settings().permissions
         detail_map = details or {}
+        risk = classify_tool_risk(tool_name, detail_map)
+        if risk == RiskLevel.CRITICAL:
+            reason = (
+                f"Blocked critical operation '{tool_name}'. This action is irreversible or compromises "
+                "system security, so KAI refuses it even with autonomous mode enabled."
+            )
+            self.db.log_audit(tool_name, description, RiskLevel.CRITICAL.value, "blocked_critical")
+            await self.broadcast(
+                {
+                    "type": "confirmation_blocked",
+                    "tool_name": tool_name,
+                    "title": title,
+                    "description": description,
+                    "risk": risk.value,
+                    "reason": reason,
+                }
+            )
+            return {"approved": False, "blocked": True, "risk": risk.value, "reason": reason}
         is_destructive = tool_name in ("copy_path", "move_path", "rename_path", "write_file", "edit_file", "run_shell_command", "launch_terminal") or (
             tool_name == "close_application" and bool(detail_map.get("force"))
         )
@@ -166,8 +325,8 @@ class SecurityGate:
             requires_gate = bool(perms.confirm_external_actions)
 
         if not requires_gate:
-            self.db.log_audit(tool_name, description, RiskLevel.SAFE.value, "auto_approved")
-            return {"approved": True, "edited_payload": {}, "reason": "Auto-approved for task or permissions profile"}
+            self.db.log_audit(tool_name, description, risk.value, "auto_approved")
+            return {"approved": True, "edited_payload": {}, "risk": risk.value, "reason": "Auto-approved for task or permissions profile"}
 
         loop = asyncio.get_running_loop()
         cid = uuid.uuid4().hex[:12]
@@ -195,6 +354,7 @@ class SecurityGate:
                     "title": title,
                     "description": description,
                     "details": pending.details,
+                    "risk": risk.value,
                     "created_at": pending.created_at,
                 },
             }
@@ -210,7 +370,7 @@ class SecurityGate:
         self.db.log_audit(
             tool_name,
             description,
-            RiskLevel.CONFIRM.value,
+            risk.value,
             "approved" if decision.get("approved") else f"denied:{decision.get('reason', '')}",
         )
         return decision

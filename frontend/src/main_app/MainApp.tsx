@@ -158,6 +158,7 @@ export const MainApp: React.FC = () => {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
+  const [safetyNotice, setSafetyNotice] = useState<string | null>(null);
   const [editedPrompts, setEditedPrompts] = useState<Record<string, string>>({});
   const [autoSubmitMap, setAutoSubmitMap] = useState<Record<string, boolean>>({});
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
@@ -367,6 +368,9 @@ export const MainApp: React.FC = () => {
       } else if (t === "confirmation_resolved") {
         const id = String(ev.id || "");
         setPendingConfirmations((prev) => prev.filter((x) => x.id !== id));
+      } else if (t === "confirmation_blocked") {
+        setSafetyNotice(String(ev.reason || "KAI blocked a critical operation for safety."));
+        window.setTimeout(() => setSafetyNotice(null), 9000);
       }
     });
 
@@ -1352,18 +1356,38 @@ export const MainApp: React.FC = () => {
 
                 {/* Active Tasks Linked to Conversation */}
                 {conversationTasks
-                  .filter((t) => t.status === "in_progress")
+                  .filter((t) => ["in_progress", "verifying", "needs_approval", "paused", "blocked"].includes(t.status))
                   .map((t) => (
                     <TaskActivityCard
                       key={t.id}
                       task={t}
                       onCancel={(id) => void kaiApi.cancelTask(id)}
+                      onPause={(id) => {
+                        void kaiApi.pauseTask(id).then((res) => {
+                          if (res.task) setTasks((prev) => prev.map((x) => (x.id === id ? (res.task as TaskItem) : x)));
+                        });
+                      }}
+                      onResume={(id) => {
+                        void kaiApi.resumeTask(id).then((res) => {
+                          if (res.task) setTasks((prev) => prev.map((x) => (x.id === id ? (res.task as TaskItem) : x)));
+                        });
+                      }}
                       onDelete={(id) => {
                         setTasks((prev) => prev.filter((x) => x.id !== id));
                         void kaiApi.deleteTask(id);
                       }}
                     />
                   ))}
+
+                {safetyNotice && (
+                  <div className="rounded-2xl border border-rose-400/35 bg-rose-500/10 p-4 text-xs text-rose-100 flex items-start gap-2.5">
+                    <span className="mt-0.5 text-rose-300 font-bold">!</span>
+                    <div>
+                      <div className="font-semibold text-rose-200">Blocked for safety</div>
+                      <p className="text-rose-100/90 leading-relaxed mt-0.5">{safetyNotice}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Interactive Confirmation Requests */}
                 {pendingConfirmations.map((c) => {
@@ -1390,7 +1414,22 @@ export const MainApp: React.FC = () => {
                         <div className="font-semibold text-sm text-amber-200 flex items-center gap-2">
                           <Bot className="w-4 h-4 text-amber-400" /> {c.title}
                         </div>
-                        <span className="text-[10px] uppercase tracking-wider text-amber-300/80">Confirmation Required</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] uppercase tracking-wider text-amber-300/80">Confirmation Required</span>
+                          {c.risk && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full border text-[9px] font-semibold uppercase tracking-wider ${
+                                c.risk === "high"
+                                  ? "border-rose-400/40 bg-rose-500/15 text-rose-200"
+                                  : c.risk === "medium"
+                                    ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+                                    : "border-slate-400/30 bg-slate-500/10 text-slate-300"
+                              }`}
+                            >
+                              {c.risk} risk
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <p className="text-slate-200 leading-relaxed">{c.description}</p>
                       {isPromptCard && (

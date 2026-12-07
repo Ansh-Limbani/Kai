@@ -190,6 +190,7 @@ export interface ConfirmationRequest {
   title: string;
   description: string;
   details: Record<string, unknown>;
+  risk?: "low" | "medium" | "high" | "critical";
   created_at: string;
 }
 
