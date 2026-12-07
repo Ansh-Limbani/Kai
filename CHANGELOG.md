@@ -5,6 +5,10 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Correction-Aware Conversation Context**: Multilingual detection of user corrections ("no, I meant…", "…બદલે", "…bajay", "change it to…", "that's not what I asked") and a `[User Correction]` system-prompt block that anchors the previous instruction plus recent targets, so revisions are not treated as unrelated requests.
+- **Intent Hint Layer**: `backend/kai_backend/intent.py` classifies corrections, cancellations, confirmations, questions, and commands across English/Gujarati/Hindi (native and romanized) with 30 unit tests.
+- **Operational Status States**: `transcribing`, `understanding`, `planning`, `executing`, `verifying`, `waiting_approval`, `paused` added to the UI state model; tool execution now broadcasts `executing`, and speech recognition broadcasts `transcribing`.
+- **Live Hero Status Chip**: the home header now reflects the real companion state (Listening, Transcribing, Thinking, Executing, Waiting for approval, …) with state-specific tone and the current message as tooltip.
 - **Mid-Clause Utterance Continuation**: When a finalized transcript still sounds unfinished ("...and", "...અને", "...और", trailing comma/ellipsis, dangling preposition/determiner), KAI now holds the audio for a configurable window (default 2.6 s) instead of executing a partial command. If the user resumes, the held audio is merged and transcribed as one complete utterance; if the window expires, the held text executes so nothing is silently lost.
 - **Live Partial Transcription**: In-progress speech is transcribed and shown in the chat header (`voice_partial_transcript`) on a throttle. Partials are display-only and are never dispatched as commands. Toggle: `voice.partial_transcripts`.
 - **Configurable Endpointing**: `voice.silence_tolerance_ms` (default 880 ms) and `voice.max_utterance_seconds` (default 20 s), exposed in Settings → Voice with explanatory sliders.

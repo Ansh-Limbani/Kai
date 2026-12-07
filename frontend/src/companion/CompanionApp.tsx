@@ -522,6 +522,11 @@ export const CompanionApp: React.FC = () => {
         return <Mic className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />;
       case "thinking":
       case "working":
+      case "transcribing":
+      case "understanding":
+      case "planning":
+      case "executing":
+      case "verifying":
         return <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />;
       case "success":
         return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;

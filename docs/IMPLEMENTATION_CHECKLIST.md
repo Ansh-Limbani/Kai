@@ -50,7 +50,7 @@ This file exists so work can resume after a context reset without repeating the 
 - [x] Pure helpers isolated in `voice/utterance.py` (completeness, overlap merge,
       dedupe key) with unit coverage.
 
-Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **84 passed**.
+Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **114 passed**.
 
 ### Known limits
 
@@ -71,9 +71,14 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **84
 - [x] Conversation history passed to the orchestrator; follow-up window after
       wake word.
 - [x] Intent/tool routing with Gujarati/Hindi normalization and tool schema.
-- [x] Corrections handled through conversation context (LLM sees prior turns).
-- [ ] Explicit structured intent taxonomy (conversation vs. command vs. correction)
-      is model-driven, not a deterministic classifier layer.
+- [x] **Explicit correction context**: multilingual detection of corrections
+      ("no, I meant…", "…બદલે", "…bajay", "change it to…") and a
+      `[User Correction]` system-prompt block that anchors the previous
+      instruction, so a correction is treated as a revision, not a new request.
+- [x] Coarse intent classification (`correction` / `cancellation` / `confirmation` /
+      `question` / `command`) in `backend/kai_backend/intent.py`, with tests.
+- [ ] Full structured intent taxonomy is still LLM-driven; the hint layer does not
+      route or block on its own.
 - [ ] Dedicated evaluation set for correction handling.
 
 ---
@@ -117,12 +122,14 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **84
 ## Phase 7 — UI
 
 - [x] Operational companion states (idle/listening/thinking/speaking/working/
-      success/error/notification/sleeping).
+      success/error/notification/sleeping) plus new transcribing/understanding/
+      planning/executing/verifying/waiting_approval/paused states.
+- [x] Live status chip in the hero header driven by `companion_status`, with
+      distinct wording/tone per state and the current message as tooltip.
 - [x] Live partial vs. final transcript distinction in the chat header.
 - [x] Settings for endpoint silence, continuation wait, partial transcription.
 - [x] Task activity cards, memory panel, permissions, mute/stop controls.
-- [ ] Dedicated transcribing/planning/executing/verifying status chips beyond the
-      existing companion state stream.
+- [ ] Subtask-level progress beyond the existing task step list.
 - [ ] Audio device picker is present in settings API; verify UX end-to-end.
 - [x] Mascot unchanged.
 
@@ -141,7 +148,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **84
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 84 passed |
+| Backend pytest | 114 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

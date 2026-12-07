@@ -18,6 +18,7 @@ _ORIG_HTTPX_CLIENT = httpx.AsyncClient
 
 from .config import PROVIDER_CATALOG, KaiFullSettings
 from .database import Database
+from .intent import build_correction_hint
 from .lexicon import TrilingualLexicon
 from .memory import MemoryManager
 from .multilingual import localized_greeting_reply, normalize_multilingual_command
@@ -1075,7 +1076,7 @@ class AiOrchestrator:
                 await self.broadcast(
                     {
                         "type": "companion_status",
-                        "state": "working",
+                        "state": "executing",
                         "message": self._witty_bubble("working", fn_name),
                     }
                 )
@@ -1271,6 +1272,9 @@ class AiOrchestrator:
                 system_prompt += "Visible open windows: " + live_windows + "\n"
             if nlu_hints:
                 system_prompt += "Likely typo/phonetic resolutions: " + nlu_hints + "\n"
+        correction_hint = build_correction_hint(fallback_user_text, history)
+        if correction_hint:
+            system_prompt += f"\n{correction_hint}\n"
         if u_lang != "en" or similar_exs:
             system_prompt += "\n[Multilingual Understanding & Trained Few-Shot Context]\n"
             if u_lang != "en":

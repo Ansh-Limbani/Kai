@@ -684,6 +684,8 @@ class VoiceEngine:
         return False
 
     async def _handle_utterance(self, audio: np.ndarray, *, non_blocking_command: bool = False) -> None:
+        if len(audio) >= int(self.SAMPLE_RATE * 0.5):
+            await self.broadcast({"type": "companion_status", "state": "transcribing", "message": "Transcribing..."})
         transcript = await self.transcribe_audio(audio)
         text = transcript.strip()
         if not text:
