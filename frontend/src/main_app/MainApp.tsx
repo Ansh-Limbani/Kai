@@ -1083,6 +1083,16 @@ export const MainApp: React.FC = () => {
                   key={t.id}
                   task={t}
                   onCancel={(id) => void kaiApi.cancelTask(id)}
+                  onPause={(id) => {
+                    void kaiApi.pauseTask(id).then((res) => {
+                      if (res.task) setTasks((prev) => prev.map((x) => (x.id === id ? (res.task as TaskItem) : x)));
+                    });
+                  }}
+                  onResume={(id) => {
+                    void kaiApi.resumeTask(id).then((res) => {
+                      if (res.task) setTasks((prev) => prev.map((x) => (x.id === id ? (res.task as TaskItem) : x)));
+                    });
+                  }}
                   onDelete={(id) => {
                     setTasks((prev) => prev.filter((x) => x.id !== id));
                     void kaiApi.deleteTask(id);

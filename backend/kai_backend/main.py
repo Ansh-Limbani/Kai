@@ -713,6 +713,16 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         ok = await tasks.cancel_task(task_id)
         return {"ok": ok}
 
+    @app.post("/api/tasks/{task_id}/pause", dependencies=[Depends(require_auth)])
+    async def pause_task(task_id: str) -> dict[str, Any]:
+        task = await tasks.pause_task(task_id)
+        return {"ok": task is not None, "task": task}
+
+    @app.post("/api/tasks/{task_id}/resume", dependencies=[Depends(require_auth)])
+    async def resume_task(task_id: str) -> dict[str, Any]:
+        task = await tasks.resume_task(task_id)
+        return {"ok": task is not None, "task": task}
+
     @app.post("/api/tasks/cancel-all", dependencies=[Depends(require_auth)])
     async def cancel_all_tasks() -> dict[str, Any]:
         count = await tasks.cancel_all()

@@ -23,6 +23,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Task states that represent unfinished work. Kept here (not in tasks.py) so the
+# database layer can reap/retain rows without a circular import.
+ACTIVE_TASK_STATUSES = ("in_progress", "verifying", "needs_approval", "paused", "blocked")
+
+
 class Database:
     """Thread-safe SQLite repository for KAI conversations, projects, memories, tasks, and encrypted secrets."""
 
@@ -549,29 +554,35 @@ class Database:
 
     def reap_orphaned_tasks(self) -> int:
         now = utc_now()
+        active = ACTIVE_TASK_STATUSES
+        placeholders = ", ".join("?" for _ in active)
         with self.connect() as conn:
-            stuck = conn.execute("SELECT id FROM tasks WHERE status = 'in_progress'").fetchall()
+            stuck = conn.execute(
+                f"SELECT id FROM tasks WHERE status IN ({placeholders})", active
+            ).fetchall()
             if not stuck:
                 return 0
             conn.execute(
-                """
+                f"""
                 UPDATE tasks
                 SET status = 'cancelled',
                     current_step = 'Interrupted (previous session)',
                     error = COALESCE(NULLIF(error, ''), 'Interrupted when previous KAI session closed.'),
                     updated_at = ?
-                WHERE status = 'in_progress'
+                WHERE status IN ({placeholders})
                 """,
-                (now,),
+                (now, *active),
             )
             conn.execute(
-                "UPDATE task_steps SET status = 'cancelled' WHERE status = 'in_progress'"
+                "UPDATE task_steps SET status = 'cancelled' WHERE status IN ('in_progress', 'verifying')"
             )
             return len(stuck)
 
     def clear_completed_tasks(self) -> int:
+        keep = ACTIVE_TASK_STATUSES
+        placeholders = ", ".join("?" for _ in keep)
         with self.connect() as conn:
-            cur = conn.execute("DELETE FROM tasks WHERE status != 'in_progress'")
+            cur = conn.execute(f"DELETE FROM tasks WHERE status NOT IN ({placeholders})", keep)
             return int(cur.rowcount or 0)
 
     def search_tasks(

@@ -197,6 +197,14 @@ export class KaiApiClient {
     return this.request(`/api/tasks/${taskId}/cancel`, { method: "POST" });
   }
 
+  pauseTask(taskId: string): Promise<{ ok: boolean; task: TaskItem | null }> {
+    return this.request(`/api/tasks/${taskId}/pause`, { method: "POST" });
+  }
+
+  resumeTask(taskId: string): Promise<{ ok: boolean; task: TaskItem | null }> {
+    return this.request(`/api/tasks/${taskId}/resume`, { method: "POST" });
+  }
+
   cancelAllTasks(): Promise<{ ok: boolean; cancelled: number }> {
     return this.request("/api/tasks/cancel-all", { method: "POST" });
   }

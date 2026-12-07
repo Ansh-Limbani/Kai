@@ -600,7 +600,20 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "status": {"type": "string", "enum": ["all", "in_progress", "completed", "failed"]},
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "all",
+                            "in_progress",
+                            "verifying",
+                            "needs_approval",
+                            "paused",
+                            "blocked",
+                            "completed",
+                            "failed",
+                            "cancelled",
+                        ],
+                    },
                 },
             },
         },
@@ -610,6 +623,30 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "cancel_task",
             "description": "Cancel an in-progress task or reminder by task_id, or pass 'all' to cancel all active tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {"task_id": {"type": "string"}},
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pause_task",
+            "description": "Pause an in-progress background task at its next safe checkpoint. Pass 'all' to pause every active task. Resumable with resume_task.",
+            "parameters": {
+                "type": "object",
+                "properties": {"task_id": {"type": "string"}},
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resume_task",
+            "description": "Resume a paused or blocked background task by task_id, or pass 'all' to resume every paused task.",
             "parameters": {
                 "type": "object",
                 "properties": {"task_id": {"type": "string"}},
@@ -1029,7 +1066,7 @@ _SPECIALIST_TOOL_GROUPS: dict[str, set[str]] = {
         "grep_files", "get_clipboard", "set_clipboard", "run_workflow",
     },
     "workflow_runner": {
-        "find_tasks", "list_tasks", "cancel_task", "schedule_timer", "list_workflows",
+        "find_tasks", "list_tasks", "cancel_task", "pause_task", "resume_task", "schedule_timer", "list_workflows",
         "run_workflow", "manage_projects", "get_system_info", "control_media", "remember_fact", "forget_fact",
         "get_clipboard", "set_clipboard", "launch_application",
         "teach_kai", "train_kai_from_ai", "export_finetune_dataset", "training_status",
@@ -1418,6 +1455,35 @@ class ToolExecutor:
                 return {"ok": True, "cancelled": cnt, "message": f"Cancelled {cnt} active task(s)."}
             ok = await self.tasks.cancel_task(tid)
             return {"ok": ok, "task_id": tid, "message": f"Cancelled task {tid}." if ok else f"No active task matched '{tid}'."}
+        if name == "pause_task":
+            tid = str(args.get("task_id", "")).strip()
+            if tid.lower() == "all":
+                paused = 0
+                for row in self.tasks.get_active_tasks():
+                    if row.get("status") in ("in_progress", "verifying") and await self.tasks.pause_task(str(row["id"])):
+                        paused += 1
+                return {"ok": True, "paused": paused, "message": f"Paused {paused} task(s) at the next safe checkpoint."}
+            task = await self.tasks.pause_task(tid)
+            return {
+                "ok": task is not None,
+                "task_id": tid,
+                "message": f"Paused task {tid}." if task else f"No active task matched '{tid}'.",
+            }
+        if name == "resume_task":
+            tid = str(args.get("task_id", "")).strip()
+            if tid.lower() == "all":
+                resumed = 0
+                for row in list(self.tasks.get_active_tasks()):
+                    if row.get("status") == "paused" and await self.tasks.resume_task(str(row["id"])):
+                        resumed += 1
+                return {"ok": True, "resumed": resumed, "message": f"Resumed {resumed} task(s)."}
+            task = await self.tasks.resume_task(tid)
+            resumed = bool(task and task.get("status") not in ("paused", "blocked", "cancelled", "failed", "completed"))
+            return {
+                "ok": resumed,
+                "task_id": tid,
+                "message": f"Resumed task {tid}." if resumed else f"No paused task matched '{tid}'.",
+            }
         if name == "schedule_timer":
             return await self.tasks.schedule_timer(
                 str(args.get("label", "Timer")),

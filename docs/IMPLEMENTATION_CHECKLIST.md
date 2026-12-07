@@ -106,10 +106,23 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 - [x] Task manager with persistent statuses, cancellation, progress events.
 - [x] Sub-worker fan-out for multi-step work.
-- [~] Verification exists per-tool (verified file moves, UIA checks), but not every
-      task type has a post-condition verifier.
-- [ ] Pause/resume for long tasks beyond cancellation.
-- [ ] Formal `NEEDS_APPROVAL` state surfaced in task list.
+- [x] Explicit state machine: `in_progress` (RUNNING) → `verifying` → `completed`,
+      plus `paused`, `needs_approval`, `blocked`, `failed`, `cancelled`.
+      `begin_verification()` must succeed before completion in orchestrated flows.
+- [x] **Pause/resume**: `pause_task()` holds workers at `wait_if_paused()` checkpoints
+      (sub-workers check per reasoning step); cancellation while paused releases the
+      gate and raises `TaskCancelledError`.
+- [x] **Approval parking**: `mark_needs_approval()` + `resolve_approval()`; denial
+      becomes `blocked` with a visible reason instead of a silent failure.
+- [x] Completed tasks record untouched pending steps as `skipped`, never as `done`
+      (no false completion).
+- [x] Reaping/cleanup handles all active states, so a restart or "clear completed"
+      cannot delete paused/blocked work.
+- [~] Verification exists per-tool (verified file moves, UIA checks) and a
+      `begin_verification` phase exists in the manager, but not every task type has an
+      automated post-condition verifier yet.
+- [ ] Task-level verifier registry (expected artifact/window/process per step).
+- [ ] Retry policy with backoff for recoverable step failures.
 
 ---
 
@@ -148,6 +161,8 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 - [x] Live partial vs. final transcript distinction in the chat header.
 - [x] Settings for endpoint silence, continuation wait, partial transcription.
 - [x] Task activity cards, memory panel, permissions, mute/stop controls.
+- [x] Task cards expose pause/resume, new status badges (verifying / needs approval /
+      paused / blocked) and honest step icons (verifying spinner, skipped dash).
 - [ ] Subtask-level progress beyond the existing task step list.
 - [ ] Audio device picker is present in settings API; verify UX end-to-end.
 - [x] Mascot unchanged.
@@ -170,7 +185,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 122 passed |
+| Backend pytest | 131 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

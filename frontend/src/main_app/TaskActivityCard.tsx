@@ -1,20 +1,32 @@
 import React from "react";
-import { CheckCircle2, Circle, Loader2, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Circle, Loader2, MinusCircle, Pause, Play, Trash2, XCircle } from "lucide-react";
 import type { TaskItem } from "../shared/types";
 
 export const TaskActivityCard: React.FC<{
   task: TaskItem;
   onCancel?: (taskId: string) => void;
+  onPause?: (taskId: string) => void;
+  onResume?: (taskId: string) => void;
   onDelete?: (taskId: string) => void;
-}> = ({ task, onCancel, onDelete }) => {
+}> = ({ task, onCancel, onPause, onResume, onDelete }) => {
   const statusBadge =
     task.status === "completed"
       ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/30"
       : task.status === "failed"
         ? "bg-rose-500/15 text-rose-300 border-rose-400/30"
-        : task.status === "cancelled"
-          ? "bg-slate-500/20 text-slate-300 border-slate-400/25"
-          : "bg-amber-500/15 text-amber-300 border-amber-400/30";
+        : task.status === "blocked"
+          ? "bg-rose-500/10 text-rose-200 border-rose-400/25"
+          : task.status === "verifying"
+            ? "bg-cyan-500/15 text-cyan-200 border-cyan-400/30"
+            : task.status === "needs_approval"
+              ? "bg-amber-500/15 text-amber-200 border-amber-400/35"
+              : task.status === "paused"
+                ? "bg-slate-500/20 text-slate-300 border-slate-400/25"
+                : task.status === "cancelled"
+                  ? "bg-slate-500/20 text-slate-300 border-slate-400/25"
+                  : "bg-amber-500/15 text-amber-300 border-amber-400/30";
+
+  const active = ["in_progress", "verifying", "needs_approval", "paused", "blocked"].includes(task.status);
 
   return (
     <div className="rounded-xl border border-white/10 bg-[#11141d] p-3.5 text-xs space-y-2.5 shadow-sm">
@@ -27,7 +39,25 @@ export const TaskActivityCard: React.FC<{
           <span className={`px-2 py-0.5 rounded-full border text-[10px] font-medium capitalize ${statusBadge}`}>
             {task.status.replace("_", " ")}
           </span>
-          {task.status === "in_progress" && onCancel && (
+          {active && onPause && task.status !== "paused" && (
+            <button
+              onClick={() => onPause(task.id)}
+              title="Pause after the current step"
+              className="p-1 rounded-lg text-slate-300 hover:text-amber-200 hover:bg-amber-500/15 border border-white/10 transition"
+            >
+              <Pause className="w-3 h-3" />
+            </button>
+          )}
+          {task.status === "paused" && onResume && (
+            <button
+              onClick={() => onResume(task.id)}
+              title="Resume"
+              className="p-1 rounded-lg text-slate-300 hover:text-emerald-200 hover:bg-emerald-500/15 border border-white/10 transition"
+            >
+              <Play className="w-3 h-3" />
+            </button>
+          )}
+          {active && onCancel && (
             <button
               onClick={() => onCancel(task.id)}
               className="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/25 text-[10px] transition"
@@ -56,7 +86,15 @@ export const TaskActivityCard: React.FC<{
         <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
           <div
             className={`h-full transition-all duration-300 ${
-              task.status === "failed" ? "bg-rose-400" : task.status === "completed" ? "bg-emerald-400" : "bg-amber-400"
+              task.status === "failed" || task.status === "blocked"
+                ? "bg-rose-400"
+                : task.status === "completed"
+                  ? "bg-emerald-400"
+                  : task.status === "verifying"
+                    ? "bg-cyan-400"
+                    : task.status === "paused"
+                      ? "bg-slate-400"
+                      : "bg-amber-400"
             }`}
             style={{ width: `${task.progress}%` }}
           />
@@ -71,13 +109,27 @@ export const TaskActivityCard: React.FC<{
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
             ) : s.status === "in_progress" ? (
               <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0 mt-0.5" />
-            ) : s.status === "failed" ? (
+            ) : s.status === "verifying" ? (
+              <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0 mt-0.5" />
+            ) : s.status === "failed" || s.status === "blocked" ? (
               <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+            ) : s.status === "skipped" ? (
+              <MinusCircle className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
             ) : (
               <Circle className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
             )}
             <div className="min-w-0 flex-1">
-              <span className={s.status === "done" ? "text-slate-300" : s.status === "in_progress" ? "text-amber-100 font-medium" : "text-slate-400"}>
+              <span
+                className={
+                  s.status === "done"
+                    ? "text-slate-300"
+                    : s.status === "in_progress"
+                      ? "text-amber-100 font-medium"
+                      : s.status === "verifying"
+                        ? "text-cyan-100 font-medium"
+                        : "text-slate-400"
+                }
+              >
                 {s.label}
               </span>
               {s.detail && <span className="ml-2 text-slate-500">— {s.detail}</span>}

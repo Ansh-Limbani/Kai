@@ -325,6 +325,7 @@ async def run_parallel_subworkers(
         role = spec["role"]
         specialty = spec["specialty"]
         await tasks.update_step(parent_tid, idx, "in_progress", detail=f"Starting {role}...")
+        await tasks.wait_if_paused(parent_tid)
 
         # 1. Try instant deterministic execution first (0 LLM latency)
         instant = await _try_instant_subworker_action(
@@ -391,6 +392,7 @@ async def run_parallel_subworkers(
                 for _step in range(6):
                     if security.emergency_stop_event.is_set() or tasks.is_cancelled(parent_tid):
                         raise asyncio.CancelledError()
+                    await tasks.wait_if_paused(parent_tid)
                     body: dict[str, Any] = {
                         "model": model,
                         "messages": messages,

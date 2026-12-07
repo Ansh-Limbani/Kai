@@ -163,7 +163,7 @@ export interface TaskStep {
   id: string;
   step_index: number;
   label: string;
-  status: "pending" | "in_progress" | "done" | "failed" | "cancelled";
+  status: "pending" | "in_progress" | "verifying" | "done" | "skipped" | "failed" | "blocked" | "cancelled";
   detail: string;
 }
 
@@ -171,11 +171,12 @@ export interface TaskItem {
   id: string;
   conversation_id: string | null;
   title: string;
-  status: "in_progress" | "completed" | "failed" | "cancelled";
+  status: "in_progress" | "verifying" | "needs_approval" | "paused" | "blocked" | "completed" | "failed" | "cancelled";
   progress: number;
   current_step: string;
   summary: string;
   error: string;
+  approval_reason?: string;
   steps: TaskStep[];
   created_at: string;
   updated_at: string;

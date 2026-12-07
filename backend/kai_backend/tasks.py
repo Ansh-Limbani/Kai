@@ -4,11 +4,18 @@ import asyncio
 import uuid
 from typing import Any, Awaitable, Callable
 
-from .database import Database, utc_now
+from .database import ACTIVE_TASK_STATUSES, Database, utc_now
 
 
 class TaskCancelledError(Exception):
     pass
+
+
+# Canonical task states. `in_progress` is the persisted name for RUNNING; it is kept
+# because the database, tool schemas and existing UI already use it.
+TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+# A blocked task is still visible and resumable, so it stays in the active set.
+ACTIVE_STATUSES = frozenset(ACTIVE_TASK_STATUSES)
 
 
 class TaskManager:
@@ -26,6 +33,8 @@ class TaskManager:
         self._active: dict[str, dict[str, Any]] = {}
         self._bg_handles: dict[str, asyncio.Task[Any]] = {}
         self._cancelled_ids: set[str] = set()
+        # Pause gates: presence of an unset Event means the task must wait.
+        self._pause_gates: dict[str, asyncio.Event] = {}
         self._lock = asyncio.Lock()
         self.db.reap_orphaned_tasks()
 
@@ -35,6 +44,19 @@ class TaskManager:
     def check_cancelled(self, task_id: str) -> None:
         if task_id in self._cancelled_ids:
             raise TaskCancelledError("Task was cancelled by user.")
+
+    async def wait_if_paused(self, task_id: str) -> None:
+        """Cooperative pause point for long-running workers.
+
+        Call between subtasks. Returns immediately unless the task is paused;
+        raises ``TaskCancelledError`` when the task was cancelled while paused.
+        """
+        while True:
+            gate = self._pause_gates.get(task_id)
+            if gate is None:
+                break
+            await gate.wait()
+        self.check_cancelled(task_id)
 
     async def create_task(
         self,
@@ -104,7 +126,7 @@ class TaskManager:
             if progress is not None:
                 task["progress"] = max(0, min(100, int(progress)))
             elif steps:
-                done_count = sum(1 for s in steps if s["status"] == "done")
+                done_count = sum(1 for s in steps if s["status"] in ("done", "skipped"))
                 task["progress"] = int((done_count / len(steps)) * 100)
             task["updated_at"] = utc_now()
             snapshot = dict(task)
@@ -113,14 +135,140 @@ class TaskManager:
         await self._emit_task(snapshot, bubble_message or snapshot["current_step"], mascot_state=mascot_state)
         return snapshot
 
+    async def pause_task(self, task_id: str) -> dict[str, Any] | None:
+        """Pause a running task. Workers block at ``wait_if_paused`` checkpoints."""
+        if task_id in self._pause_gates:
+            return self._active.get(task_id)
+        gate = asyncio.Event()
+        self._pause_gates[task_id] = gate
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task or task["status"] in TERMINAL_STATUSES:
+                self._pause_gates.pop(task_id, None)
+                return None
+            task["paused_from"] = task["status"]
+            task["status"] = "paused"
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, "Paused. Say resume when you want me to continue.", mascot_state="paused")
+        return snapshot
+
+    async def resume_task(self, task_id: str) -> dict[str, Any] | None:
+        gate = self._pause_gates.pop(task_id, None)
+        if gate is not None:
+            gate.set()
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task:
+                return None
+            if task["status"] != "paused":
+                return dict(task)
+            task["status"] = task.get("paused_from") or "in_progress"
+            task.pop("paused_from", None)
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, "Resumed.", mascot_state="working")
+        return snapshot
+
+    async def begin_verification(
+        self,
+        task_id: str,
+        *,
+        detail: str = "Checking the result...",
+        step_index: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Move a task (or one step) into VERIFYING before it can complete."""
+        if task_id in self._pause_gates:
+            await self.wait_if_paused(task_id)
+        self.check_cancelled(task_id)
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task or task["status"] in TERMINAL_STATUSES:
+                return None
+            if step_index is not None and 0 <= step_index < len(task["steps"]):
+                task["steps"][step_index]["status"] = "verifying"
+                task["current_step"] = task["steps"][step_index]["label"]
+            else:
+                task["current_step"] = "Verifying results"
+            task["status"] = "verifying"
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, detail or "Verifying the result...", mascot_state="verifying")
+        return snapshot
+
+    async def mark_needs_approval(self, task_id: str, reason: str) -> dict[str, Any] | None:
+        """Park a task until the user approves a risky operation."""
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task or task["status"] in TERMINAL_STATUSES:
+                return None
+            task["status"] = "needs_approval"
+            task["approval_reason"] = reason
+            task["current_step"] = "Waiting for approval"
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, reason or "I need your approval to continue.", mascot_state="waiting_approval")
+        return snapshot
+
+    async def resolve_approval(self, task_id: str, approved: bool, *, reason: str = "") -> dict[str, Any] | None:
+        task = self._active.get(task_id)
+        if task is None:
+            return None
+        if not approved:
+            await self.mark_blocked(task_id, reason or "Approval denied by user.")
+            return self._active.get(task_id)
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task or task["status"] in TERMINAL_STATUSES:
+                return None
+            task["status"] = "in_progress"
+            task.pop("approval_reason", None)
+            task["updated_at"] = utc_now()
+            if task["steps"]:
+                for step in task["steps"]:
+                    if step["status"] in ("pending", "in_progress"):
+                        step["status"] = "in_progress"
+                        task["current_step"] = step["label"]
+                        break
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, "Approved. Continuing.", mascot_state="working")
+        return snapshot
+
+    async def mark_blocked(self, task_id: str, reason: str) -> dict[str, Any] | None:
+        """Task cannot proceed without user action, but is not silently failed."""
+        async with self._lock:
+            task = self._active.get(task_id)
+            if not task or task["status"] in TERMINAL_STATUSES:
+                return None
+            task["status"] = "blocked"
+            task["error"] = reason
+            task["summary"] = reason
+            task["current_step"] = "Blocked"
+            task["updated_at"] = utc_now()
+            snapshot = dict(task)
+            snapshot["steps"] = [dict(s) for s in task["steps"]]
+        self.db.save_task(snapshot)
+        await self._emit_task(snapshot, reason or "Blocked.", mascot_state="error")
+        return snapshot
+
     async def complete_task(self, task_id: str, summary: str, *, bubble_message: str | None = None) -> dict[str, Any] | None:
         async with self._lock:
             task = self._active.get(task_id)
             if not task:
                 return None
             for s in task["steps"]:
-                if s["status"] in ("pending", "in_progress"):
-                    s["status"] = "done"
+                if s["status"] in ("pending", "in_progress", "verifying"):
+                    s["status"] = "skipped" if s["status"] == "pending" else "done"
             task["status"] = "completed"
             task["progress"] = 100
             task["current_step"] = "Completed"
@@ -129,6 +277,7 @@ class TaskManager:
             snapshot = dict(task)
             snapshot["steps"] = [dict(s) for s in task["steps"]]
             self._active.pop(task_id, None)
+            self._pause_gates.pop(task_id, None)
         self.db.save_task(snapshot)
         await self._emit_task(snapshot, bubble_message or summary or "Task completed successfully.", mascot_state="success")
         return snapshot
@@ -139,7 +288,7 @@ class TaskManager:
             if not task:
                 return None
             for s in task["steps"]:
-                if s["status"] == "in_progress":
+                if s["status"] in ("in_progress", "verifying"):
                     s["status"] = "cancelled" if cancelled else "failed"
             task["status"] = "cancelled" if cancelled else "failed"
             task["error"] = error
@@ -149,6 +298,7 @@ class TaskManager:
             snapshot = dict(task)
             snapshot["steps"] = [dict(s) for s in task["steps"]]
             self._active.pop(task_id, None)
+            self._pause_gates.pop(task_id, None)
         self.db.save_task(snapshot)
         await self._emit_task(
             snapshot,
@@ -159,6 +309,9 @@ class TaskManager:
 
     async def cancel_task(self, task_id: str) -> bool:
         self._cancelled_ids.add(task_id)
+        gate = self._pause_gates.pop(task_id, None)
+        if gate is not None:
+            gate.set()
         bg = self._bg_handles.pop(task_id, None)
         if bg and not bg.done():
             bg.cancel()
@@ -166,9 +319,9 @@ class TaskManager:
             await self.fail_task(task_id, "Cancelled by user.", cancelled=True)
             return True
         persisted = self.db.get_task(task_id)
-        if persisted and persisted.get("status") == "in_progress":
+        if persisted and persisted.get("status") in ACTIVE_STATUSES:
             for s in persisted.get("steps") or []:
-                if s.get("status") == "in_progress":
+                if s.get("status") in ("in_progress", "verifying"):
                     s["status"] = "cancelled"
             persisted["status"] = "cancelled"
             persisted["error"] = "Cancelled by user."
@@ -183,7 +336,7 @@ class TaskManager:
     async def cancel_all(self) -> int:
         ids = set(self._active.keys())
         for row in self.db.list_tasks(limit=80):
-            if row.get("status") == "in_progress" and row.get("id"):
+            if row.get("status") in ACTIVE_STATUSES and row.get("id"):
                 ids.add(str(row["id"]))
         for tid in ids:
             await self.cancel_task(tid)
