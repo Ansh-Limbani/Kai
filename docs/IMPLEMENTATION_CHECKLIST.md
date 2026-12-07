@@ -174,7 +174,9 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 - [x] **GPU metrics**: `get_system_info` reports NVIDIA utilization, VRAM, and
       temperature via `nvidia-smi`; reports unavailability honestly when the driver or
       command is missing. CPU/RAM/disk/battery are also included.
-- [ ] Registry/service changes intentionally unsupported (high-risk policy).
+- [x] Registry/service changes intentionally unsupported and enforced as critical-risk
+      shell policy (registry add/import, service create/config/delete, scheduled
+      tasks, local account changes).
 
 ---
 
@@ -202,7 +204,10 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 - [x] Task activity cards, memory panel, permissions, mute/stop controls.
 - [x] Task cards expose pause/resume, new status badges (verifying / needs approval /
       paused / blocked) and honest step icons (verifying spinner, skipped dash).
-- [ ] Subtask-level progress beyond the existing task step list.
+- [x] **Subtask progress**: each sub-worker role owns a task step and reports
+      starting/done/failed with a short detail; the task's percent is recomputed from
+      completed steps, and the card shows the active step. No fake intermediate
+      percentages are emitted while a worker is still reasoning.
 - [x] **Audio device picker**: lists backend input devices, supports manual refresh
       with a scanning state, keeps a saved device selectable when it is temporarily
       missing, and shows an explicit error instead of silently emptying the list.
@@ -231,7 +236,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |
-| Real multilingual audio evaluation | **harness ready, numbers pending** — `voice/benchmark.py` needs a real licensed corpus |
+| Real multilingual audio evaluation | **harness ready, numbers pending** — `voice/benchmark.py` needs a real licensed corpus. Audio/voice tests are intentionally not run during this work at the user's request. |
 
 ---
 
