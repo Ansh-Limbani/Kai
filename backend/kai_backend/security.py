@@ -51,7 +51,7 @@ def check_permission(tool_name: str, permissions: PermissionProfile) -> str | No
         return "Application and window control is disabled in KAI Permissions."
     if tool_name in ("open_url", "search_web", "fetch_webpage") and not permissions.allow_browser_open:
         return "Browser actions are disabled in KAI Permissions."
-    if tool_name in ("copy_path", "move_path", "rename_path", "create_directory", "open_folder", "search_files", "read_file", "inspect_project", "list_directory", "write_file", "grep_files", "edit_file", "file_info") and not permissions.allow_file_operations:
+    if tool_name in ("copy_path", "move_path", "rename_path", "create_directory", "open_folder", "search_files", "read_file", "read_document", "inspect_project", "list_directory", "write_file", "grep_files", "edit_file", "file_info") and not permissions.allow_file_operations:
         return "File operations are disabled in KAI Permissions."
     if tool_name in ("capture_screenshot", "read_screen", "analyze_screen_with_vision") and not permissions.allow_screen_reading:
         return "Screen reading & screenshots are disabled in KAI Permissions."

@@ -43,6 +43,7 @@ from .filesystem import (
     list_directory,
     move_path_verified,
     open_folder_in_explorer,
+    read_document,
     read_text_file,
     rename_path_verified,
     resolve_project_or_path,
@@ -394,6 +395,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"name_or_path": {"type": "string"}},
                 "required": ["name_or_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_document",
+            "description": "Extract readable text from a Word (.docx), PDF, Markdown, or plain-text file so it can be summarized or analyzed. PDF requires the optional docs extra.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "max_chars": {"type": "integer", "description": "Maximum characters to return (default 20000)."},
+                    "max_pages": {"type": "integer", "description": "Maximum PDF pages to extract (default 60)."},
+                },
+                "required": ["path"],
             },
         },
     },
@@ -1053,7 +1070,7 @@ _SPECIALIST_TOOL_GROUPS: dict[str, set[str]] = {
         "analyze_screen_with_vision", "list_windows", "get_clipboard", "set_clipboard",
     },
     "code_researcher": {
-        "inspect_project", "manage_projects", "list_directory", "search_files", "grep_files", "read_file",
+        "inspect_project", "manage_projects", "list_directory", "search_files", "grep_files", "read_file", "read_document",
         "file_info", "write_file", "edit_file", "copy_path", "move_path", "rename_path",
         "create_directory", "open_folder", "launch_terminal", "run_shell_command", "run_workflow",
     },
@@ -1062,7 +1079,7 @@ _SPECIALIST_TOOL_GROUPS: dict[str, set[str]] = {
         "get_clipboard", "write_file", "run_workflow",
     },
     "ai_bridge": {
-        "ask_chatgpt", "prepare_and_send_to_antigravity", "inspect_project", "read_file",
+        "ask_chatgpt", "prepare_and_send_to_antigravity", "inspect_project", "read_file", "read_document",
         "grep_files", "get_clipboard", "set_clipboard", "run_workflow",
     },
     "workflow_runner": {
@@ -1113,7 +1130,9 @@ def select_tools_for_query(
             "copy", "move", "rename", "create", "terminal", "shell", "powershell", "bug",
             "git", "todo", "repo", "src", "backend", "frontend", "workspace",
             "downloads", "desktop", "documents", "pictures",
+            "document", "pdf", "docx", "word file", "resume", "report", "summarize file",
             "પ્રોજેક્ટ", "ફાઈલ", "ફાઇલ", "ફોલ્ડર", "કોડ", "ટર્મિનલ", "ડાઉનલોડ", "ડાઉનલોડ્સ", "ડેસ્કટોપ", "ડોક્યુમેન્ટ", "પિક્ચર્સ",
+            "दस्तावेज़", "पीडीएफ", "रिपोर्ट",
             "प्रोजेक्ट", "फ़ाइल", "फोल्डर", "कोड",
         )),
         ("web_researcher", (
@@ -1358,6 +1377,12 @@ class ToolExecutor:
             return inspect_project_dir(resolved)
         if name == "read_file":
             return read_text_file(str(args.get("path", "")), int(args.get("start_line", 1)), int(args.get("max_lines", 200)))
+        if name == "read_document":
+            return read_document(
+                str(args.get("path", "")),
+                max_chars=int(args.get("max_chars", 20000)),
+                max_pages=int(args.get("max_pages", 60)),
+            )
         if name == "prepare_and_send_to_antigravity":
             goal_text = str(args.get("goal", ""))
             proj_arg = args.get("project")

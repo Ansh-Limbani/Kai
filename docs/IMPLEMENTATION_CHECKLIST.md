@@ -135,6 +135,9 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       clipboard, media volume, system info.
 - [x] File search/read/write/move/rename with verified post-conditions; approval for
       destructive actions.
+- [x] **Document reading**: `read_document` extracts text from `.docx` (stdlib only),
+      `.pdf` (optional `[docs]` extra), and plain-text/Markdown/code files, with
+      truncation limits and explicit errors for image-only or unsupported files.
 - [x] Shell blocklist and controlled shell execution; no raw speech → shell.
 - [x] Audit trail + emergency stop.
 - [~] GPU metrics are not collected (CPU/RAM/disk are).
@@ -188,7 +191,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 131 passed |
+| Backend pytest | 147 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

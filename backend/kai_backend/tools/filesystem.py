@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import fnmatch
+import html
 import os
 import re
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +205,85 @@ def read_text_file(path_str: str, start_line: int = 1, max_lines: int = 200) -> 
     end = min(len(lines), start + max(1, min(max_lines, 400)) - 1)
     excerpt = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start, end + 1))
     return {"ok": True, "path": str(path), "total_lines": len(lines), "start_line": start, "end_line": end, "content": excerpt}
+
+
+def _docx_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        if "word/document.xml" not in archive.namelist():
+            raise ValueError("Not a Word document (word/document.xml missing).")
+        xml = archive.read("word/document.xml").decode("utf-8", "replace")
+    xml = re.sub(r"<w:tab[^>]*/>", "\t", xml)
+    xml = re.sub(r"</w:p>", "\n", xml)
+    xml = re.sub(r"<[^>]+>", "", xml)
+    return html.unescape(xml)
+
+
+def _pdf_text(path: Path, max_pages: int) -> tuple[str, int]:
+    try:
+        import pypdf  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            'PDF reading needs the optional extra: pip install -e "backend[docs]"'
+        ) from exc
+    reader = pypdf.PdfReader(str(path))
+    page_count = len(reader.pages)
+    chunks: list[str] = []
+    for page in reader.pages[: max(1, max_pages)]:
+        chunks.append(str(page.extract_text() or ""))
+    return "\n".join(chunks), page_count
+
+
+def read_document(path_str: str, *, max_chars: int = 20000, max_pages: int = 60) -> dict[str, Any]:
+    """Extract readable text from text, Markdown, Word (.docx) or PDF files.
+
+    DOCX uses only the standard library. PDF requires the optional ``docs`` extra
+    and returns an explicit error if it is missing or the PDF is image-only.
+    """
+    path = Path(path_str.strip().strip('"'))
+    if not path.exists() or not path.is_file():
+        return {"ok": False, "error": f"File not found: {path}"}
+    suffix = path.suffix.lower()
+    limit = max(500, min(int(max_chars), 200000))
+    page_count: int | None = None
+    try:
+        if suffix == ".docx":
+            kind = "docx"
+            text = _docx_text(path)
+        elif suffix == ".pdf":
+            kind = "pdf"
+            text, page_count = _pdf_text(path, max_pages)
+        elif suffix in (".txt", ".md", ".markdown", ".csv", ".json", ".log", ".yaml", ".yml", ".ini", ".toml", ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".xml"):
+            kind = "text"
+            text = path.read_text(encoding="utf-8", errors="replace")
+        else:
+            return {
+                "ok": False,
+                "error": f"Unsupported document type '{suffix or 'none'}'. Supported: .docx, .pdf, and text formats.",
+            }
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        return {"ok": False, "error": f"Could not read {path.name}: {exc}"}
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    text = text.replace("\r\n", "\n").strip()
+    if not text:
+        return {
+            "ok": False,
+            "error": "No extractable text found. Scanned/image-only documents need OCR, which is not enabled.",
+            "path": str(path),
+            "kind": kind,
+        }
+    truncated = len(text) > limit
+    return {
+        "ok": True,
+        "path": str(path),
+        "kind": kind,
+        "pages": page_count,
+        "characters": len(text),
+        "truncated": truncated,
+        "content": text[:limit],
+        "message": f"Extracted {min(len(text), limit)} characters from {path.name}." + (" Content truncated." if truncated else ""),
+    }
 
 
 def create_directory(path_str: str) -> dict[str, Any]:
