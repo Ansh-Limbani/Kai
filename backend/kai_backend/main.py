@@ -285,6 +285,8 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     async def lifespan(_: FastAPI):
         loop = asyncio.get_running_loop()
         voice.bind_loop(loop)
+        # Re-arm reminders saved before the last shutdown.
+        await tasks.restore_timers()
         # Never auto-enable Hey KAI / background mic on startup unless user explicitly enabled auto_start_wake_word
         cur_settings = db.get_settings()
         if cur_settings.voice.auto_start_wake_word and cur_settings.voice.background_listening:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from .database import ACTIVE_TASK_STATUSES, Database, utc_now
@@ -309,6 +310,9 @@ class TaskManager:
 
     async def cancel_task(self, task_id: str) -> bool:
         self._cancelled_ids.add(task_id)
+        pending_timer = self.db.get_timer_by_task(task_id)
+        if pending_timer:
+            self.db.update_timer_status(str(pending_timer["id"]), "cancelled")
         gate = self._pause_gates.pop(task_id, None)
         if gate is not None:
             gate.set()
@@ -363,6 +367,8 @@ class TaskManager:
     ) -> dict[str, Any]:
         clean_label = (label or "Timer").strip()
         duration = max(1.0, min(86400.0, float(seconds)))
+        timer_id = uuid.uuid4().hex[:14]
+        due_at = datetime.now(timezone.utc) + timedelta(seconds=duration)
         task = await self.create_task(
             f"Reminder: {clean_label}",
             [f"Wait {int(duration)}s", f"Notify: {clean_label}"],
@@ -370,18 +376,72 @@ class TaskManager:
             bubble_message=f"Timer set: {clean_label} ({int(duration)}s)",
         )
         tid = task["id"]
+        self.db.save_timer(
+            timer_id,
+            clean_label,
+            due_at.isoformat(),
+            conversation_id=conversation_id,
+            task_id=tid,
+        )
+        self._start_timer_worker(timer_id, tid, clean_label, due_at, duration)
+        return {
+            "ok": True,
+            "task_id": tid,
+            "timer_id": timer_id,
+            "label": clean_label,
+            "seconds": int(duration),
+            "message": f"Scheduled reminder '{clean_label}' in {int(duration)} seconds.",
+        }
 
-        async def _timer_worker() -> None:
+    async def restore_timers(self, *, max_age_days: int = 7) -> int:
+        """Re-arm reminders persisted before shutdown; expire very old ones."""
+        restored = 0
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(0, int(max_age_days)))
+        for timer in self.db.list_pending_timers():
+            timer_id = str(timer.get("id") or "")
             try:
-                remaining = duration
-                while remaining > 0:
-                    self.check_cancelled(tid)
-                    chunk = min(1.0, remaining)
-                    await asyncio.sleep(chunk)
-                    remaining -= chunk
-                    pct = int(((duration - max(0.0, remaining)) / duration) * 90)
+                due_at = datetime.fromisoformat(str(timer.get("due_at") or ""))
+            except ValueError:
+                self.db.update_timer_status(timer_id, "invalid")
+                continue
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
+            label = str(timer.get("label") or "Timer")
+            if due_at < cutoff:
+                self.db.update_timer_status(timer_id, "expired")
+                continue
+            remaining = max(0.0, (due_at - datetime.now(timezone.utc)).total_seconds())
+            task = await self.create_task(
+                f"Reminder: {label}",
+                [f"Wait {int(remaining)}s", f"Notify: {label}"],
+                conversation_id=timer.get("conversation_id"),
+                bubble_message=f"Restored reminder: {label}",
+            )
+            self.db.update_timer_status(timer_id, "scheduled", task_id=task["id"])
+            self._start_timer_worker(timer_id, task["id"], label, due_at, remaining or 1.0)
+            restored += 1
+        return restored
+
+    def _start_timer_worker(
+        self,
+        timer_id: str,
+        task_id: str,
+        label: str,
+        due_at: datetime,
+        total_seconds: float,
+    ) -> None:
+        async def _timer_worker() -> None:
+            final_status = "cancelled"
+            try:
+                while True:
+                    self.check_cancelled(task_id)
+                    remaining = (due_at - datetime.now(timezone.utc)).total_seconds()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(1.0, remaining))
+                    pct = int(((total_seconds - max(0.0, remaining)) / max(total_seconds, 1.0)) * 90)
                     async with self._lock:
-                        t_obj = self._active.get(tid)
+                        t_obj = self._active.get(task_id)
                         if t_obj:
                             t_obj["progress"] = pct
                             t_obj["current_step"] = f"{int(max(0, round(remaining)))}s remaining"
@@ -393,25 +453,25 @@ class TaskManager:
                     if snap is not None and (int(remaining) % 5 == 0 or remaining <= 1):
                         self.db.save_task(snap)
                         await self.broadcast({"type": "task_updated", "task": snap})
-                await self.update_step(tid, 0, "done", progress=95)
-                msg = f"Reminder: {clean_label}"
-                await self.complete_task(tid, msg, bubble_message=msg)
-                await self.broadcast({"type": "companion_status", "state": "notification", "message": msg, "task_id": tid})
+                await self.update_step(task_id, 0, "done", progress=95)
+                msg = f"Reminder: {label}"
+                await self.complete_task(task_id, msg, bubble_message=msg)
+                await self.broadcast({"type": "companion_status", "state": "notification", "message": msg, "task_id": task_id})
                 if self.notifier is not None:
                     await self.notifier(msg)
+                final_status = "fired"
             except (asyncio.CancelledError, TaskCancelledError):
-                pass
+                final_status = "cancelled"
+            except Exception as exc:
+                final_status = "failed"
+                await self.broadcast(
+                    {"type": "task_updated", "task": {"id": task_id, "status": "failed", "error": str(exc)[:200]}}
+                )
             finally:
-                self._bg_handles.pop(tid, None)
+                self.db.update_timer_status(timer_id, final_status)
+                self._bg_handles.pop(task_id, None)
 
-        self._bg_handles[tid] = asyncio.create_task(_timer_worker())
-        return {
-            "ok": True,
-            "task_id": tid,
-            "label": clean_label,
-            "seconds": int(duration),
-            "message": f"Scheduled reminder '{clean_label}' in {int(duration)} seconds.",
-        }
+        self._bg_handles[task_id] = asyncio.create_task(_timer_worker())
 
     def get_active_tasks(self) -> list[dict[str, Any]]:
         return list(self._active.values())

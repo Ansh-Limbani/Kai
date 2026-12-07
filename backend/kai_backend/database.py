@@ -130,6 +130,16 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS timers (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    due_at TEXT NOT NULL,
+                    conversation_id TEXT,
+                    task_id TEXT,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS secrets (
                     provider TEXT PRIMARY KEY,
                     encrypted_blob BLOB NOT NULL,
@@ -553,6 +563,58 @@ class Database:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             return int(cur.rowcount or 0) > 0
+
+    def save_timer(
+        self,
+        timer_id: str,
+        label: str,
+        due_at: str,
+        *,
+        conversation_id: str | None,
+        task_id: str | None,
+        status: str = "scheduled",
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO timers (id, label, due_at, conversation_id, task_id, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    due_at = excluded.due_at,
+                    conversation_id = excluded.conversation_id,
+                    task_id = excluded.task_id,
+                    status = excluded.status
+                """,
+                (timer_id, label, due_at, conversation_id, task_id, status, utc_now()),
+            )
+
+    def update_timer_status(self, timer_id: str, status: str, *, task_id: str | None = None) -> None:
+        with self.connect() as conn:
+            if task_id is None:
+                conn.execute("UPDATE timers SET status = ? WHERE id = ?", (status, timer_id))
+            else:
+                conn.execute("UPDATE timers SET status = ?, task_id = ? WHERE id = ?", (status, task_id, timer_id))
+
+    def list_pending_timers(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM timers WHERE status = 'scheduled' ORDER BY due_at ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_timer(self, timer_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM timers WHERE id = ?", (timer_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_timer_by_task(self, task_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM timers WHERE task_id = ? AND status = 'scheduled' ORDER BY created_at DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def reap_orphaned_tasks(self) -> int:
         now = utc_now()

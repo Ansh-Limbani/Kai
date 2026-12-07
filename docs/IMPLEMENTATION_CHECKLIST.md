@@ -122,6 +122,11 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       (no false completion).
 - [x] Reaping/cleanup handles all active states, so a restart or "clear completed"
       cannot delete paused/blocked work.
+- [x] **Durable reminders**: timers persist their absolute due time in SQLite and are
+      re-armed on startup. A reminder that came due while KAI was closed fires once on
+      the next launch; reminders older than 7 days expire instead of surprising the
+      user. Cancelling a task marks its timer cancelled, and fired/failed/expired
+      states are recorded.
 - [~] Verification exists per-tool (verified file moves, UIA checks), a
       `begin_verification` phase exists in the manager, and multi-action batches now
       run through `backend/kai_backend/verification.py`: filesystem effects are
@@ -212,7 +217,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 169 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
+| Backend pytest | 175 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |
