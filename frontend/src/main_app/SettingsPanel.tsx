@@ -40,6 +40,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [keyStatus, setKeyStatus] = useState("");
   const [voices, setVoices] = useState<{ id: string; label: string; engine: string }[]>([]);
   const [devices, setDevices] = useState<{ index: number; name: string }[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [deviceError, setDeviceError] = useState("");
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [liveModels, setLiveModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -96,9 +98,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
   };
 
+  const loadDevices = async () => {
+    setDevicesLoading(true);
+    setDeviceError("");
+    try {
+      setDevices(await kaiApi.getVoiceDevices());
+    } catch (err) {
+      setDeviceError(err instanceof Error ? err.message : "Could not list input devices.");
+    } finally {
+      setDevicesLoading(false);
+    }
+  };
+
   useEffect(() => {
     void kaiApi.getVoices().then(setVoices).catch(() => {});
-    void kaiApi.getVoiceDevices().then(setDevices).catch(() => {});
+    void loadDevices();
     void refreshTrainingStats();
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
@@ -607,7 +621,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
 
             <div>
-              <label className="block text-slate-300 mb-1">Microphone Device</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-slate-300">Microphone Device</label>
+                <button
+                  type="button"
+                  onClick={() => void loadDevices()}
+                  disabled={devicesLoading}
+                  className="text-[11px] px-2 py-1 rounded-md bg-white/8 hover:bg-white/14 text-slate-300 disabled:opacity-50 flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${devicesLoading ? "animate-spin" : ""}`} />
+                  {devicesLoading ? "Scanning..." : "Refresh"}
+                </button>
+              </div>
               <select
                 value={settings.voice.input_device ?? ""}
                 onChange={(e) =>
@@ -621,12 +646,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 className="w-full px-3 py-2 rounded-lg bg-[#161820] border border-white/10 text-slate-100"
               >
                 <option value="">System Default Microphone</option>
+                {settings.voice.input_device != null &&
+                  !devices.some((d) => d.index === settings.voice.input_device) && (
+                    <option value={settings.voice.input_device}>
+                      Device {settings.voice.input_device} (saved, not detected right now)
+                    </option>
+                  )}
                 {devices.map((d) => (
                   <option key={d.index} value={d.index}>
                     {d.name}
                   </option>
                 ))}
               </select>
+              {deviceError ? (
+                <div className="mt-1 text-[11px] text-rose-300">
+                  {deviceError} — the saved device is kept; reconnect it and press Refresh.
+                </div>
+              ) : (
+                <div className="mt-1 text-[11px] text-slate-500">
+                  {devices.length} input {devices.length === 1 ? "device" : "devices"} detected
+                </div>
+              )}
             </div>
           </div>
 

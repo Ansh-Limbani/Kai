@@ -200,7 +200,10 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 - [x] Task cards expose pause/resume, new status badges (verifying / needs approval /
       paused / blocked) and honest step icons (verifying spinner, skipped dash).
 - [ ] Subtask-level progress beyond the existing task step list.
-- [ ] Audio device picker is present in settings API; verify UX end-to-end.
+- [x] **Audio device picker**: lists backend input devices, supports manual refresh
+      with a scanning state, keeps a saved device selectable when it is temporarily
+      missing, and shows an explicit error instead of silently emptying the list.
+      A real microphone check remains a manual step for the user.
 - [x] Mascot unchanged.
 
 ---

@@ -33,6 +33,7 @@ All notable changes to KAI Desktop are documented in this file.
 - `docs/IMPLEMENTATION_CHECKLIST.md`: audited phase tracker with verified status and known limits.
 
 ### Changed
+- **Microphone Picker UX**: the settings list can be refreshed, shows a scanning state, preserves a saved device that is temporarily undetected, and surfaces enumeration errors instead of silently showing an empty dropdown. No microphone is opened by the picker.
 - Voice command execution now funnels through one path (`_execute_or_hold` → `_execute_command`) so wake-window and wake-word-gated commands share dedupe, holding, and transcript broadcasting behavior.
 - Wake-word follow-up window stays open while a mid-clause utterance is held, so resumed speech is not rejected by the wake gate.
 
