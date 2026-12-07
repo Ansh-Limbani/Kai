@@ -129,7 +129,11 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
       verified action is FAILED rather than completed.
 - [ ] Task-level verifier registry (expected artifact/window/process per step) beyond
       the batch post-condition checks.
-- [ ] Retry policy with backoff for recoverable step failures.
+- [x] **Retry policy**: idempotent read-only tools are retried on transient errors
+      (timeout, busy, rate limit, connection reset) up to 3 attempts with
+      exponential backoff. Side-effecting tools (writes, moves, messages, clicks,
+      shell) are never retried, so a retry cannot duplicate a real action. Attempt
+      counts are stored on the tool record and broadcast as `tool_call_retried`.
 
 ---
 
@@ -208,7 +212,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 160 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
+| Backend pytest | 169 passed (voice/ASR suites excluded at user's request; last full run 200 passed before the archive tools) |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |

@@ -22,6 +22,7 @@ from .intent import build_correction_hint
 from .lexicon import TrilingualLexicon
 from .memory import MemoryManager
 from .multilingual import localized_greeting_reply, normalize_multilingual_command
+from .retry import execute_with_retry
 from .security import SecurityGate
 from .subworkers import (
     decompose_multi_task_command,
@@ -1091,17 +1092,31 @@ class AiOrchestrator:
                     }
                 )
 
-                result = await self.tools.execute(
+                result, attempts = await execute_with_retry(
+                    lambda: self.tools.execute(
+                        fn_name,
+                        parsed_args,
+                        conversation_id=conversation_id,
+                        project_id=project_id,
+                    ),
                     fn_name,
-                    parsed_args,
-                    conversation_id=conversation_id,
-                    project_id=project_id,
                 )
+                if attempts > 1:
+                    await self.broadcast(
+                        {
+                            "type": "tool_call_retried",
+                            "conversation_id": conversation_id,
+                            "message_id": assistant_msg_id,
+                            "tool_name": fn_name,
+                            "attempts": attempts,
+                        }
+                    )
                 record = {
                     "id": tc.get("id"),
                     "name": fn_name,
                     "arguments": parsed_args,
                     "result": result,
+                    "attempts": attempts,
                 }
                 if batch_task_id:
                     try:

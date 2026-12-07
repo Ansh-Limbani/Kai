@@ -5,6 +5,7 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Transient-Failure Retry**: idempotent read-only tools retry timeouts, busy devices, rate limits, and connection resets up to three times with exponential backoff (0.5s, 1s). Side-effecting tools are never retried. Records carry the attempt count and a `tool_call_retried` event is broadcast for observability.
 - **Archive & Duplicate Tools**: `find_duplicates` groups byte-identical files by SHA-256 (skipping build/dependency folders, reporting wasted space), `compress_archive` creates `.zip`/`.tar`/`.tar.gz` without overwriting, and `extract_archive` refuses path-traversal entries. All wired into tool schemas, permissions, risk tiers, and multilingual routing keywords.
 - **GPU Monitoring**: `get_system_info` now reports NVIDIA utilization, VRAM usage, and temperature via `nvidia-smi`. If the driver or command is unavailable, it says so explicitly rather than returning placeholder numbers.
 - **Risk-Tiered Safety**: every tool is classified low/medium/high/critical with argument-based escalation (force/overwrite, Windows system paths, blocked shell fragments). Critical operations are refused with a `confirmation_blocked` event and an audit record even when autonomous mode is on. Confirmation dialogs display the risk level, and the UI shows a "Blocked for safety" notice.
