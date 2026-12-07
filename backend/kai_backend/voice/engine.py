@@ -140,6 +140,8 @@ class VoiceEngine:
 
     SAMPLE_RATE = 16000
     BLOCK_SIZE = 480  # 30ms low-latency frame
+    MIC_RETRY_BASE_SECONDS = 0.6
+    MIC_RETRY_MAX_SECONDS = 5.0
 
     def __init__(
         self,
@@ -461,6 +463,32 @@ class VoiceEngine:
             self._mic_active = False
 
     def _audio_capture_loop(self) -> None:
+        """Supervisor: keeps the microphone alive across device interruptions."""
+        attempt = 0
+        while self._running:
+            started = time.monotonic()
+            try:
+                self._audio_capture_session()
+                return
+            except Exception as exc:
+                self._mic_active = False
+                attempt = 0 if (time.monotonic() - started) > 10.0 else attempt + 1
+                delay = min(self.MIC_RETRY_MAX_SECONDS, self.MIC_RETRY_BASE_SECONDS * attempt)
+                self._emit_sync(
+                    {
+                        "type": "voice_error",
+                        "error": f"Microphone interrupted ({exc}). Reconnecting in {delay:.1f}s...",
+                    }
+                )
+                deadline = time.monotonic() + delay
+                while self._running and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if self._running:
+                    self._emit_sync(
+                        {"type": "companion_status", "state": "listening", "message": "Microphone reconnected."}
+                    )
+
+    def _audio_capture_session(self) -> None:
         device = self.db.get_settings().voice.input_device
         stream_rate, block_size = _resolve_input_stream_params(device, self.SAMPLE_RATE)
         pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=12)  # ~360ms pre-roll protects soft starts
@@ -587,10 +615,6 @@ class VoiceEngine:
                             peak_rms = 0.0
                             if len(captured) >= int(self.SAMPLE_RATE * 0.38) and not too_weak_blip:
                                 self._process_utterance_sync(captured)
-        except Exception as exc:
-            self._running = False
-            self._live_voice = False
-            self._emit_sync({"type": "voice_error", "error": f"Microphone listener stopped: {exc}"})
         finally:
             self._mic_active = False
             self._emit_sync({"type": "voice_status", "status": self.get_status()})

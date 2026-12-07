@@ -5,6 +5,7 @@ All notable changes to KAI Desktop are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Microphone Recovery**: the capture loop is now supervised — if the input device is unplugged, busy, or PortAudio raises, KAI reconnects with bounded backoff (0.6s → 5s) instead of turning voice off until a manual restart. VAD state resets on reconnect, so stale partial audio can't be executed.
 - **Document Reading**: `read_document` tool extracts text from Word `.docx` (standard library only), PDF (optional `[docs]` extra), and text/Markdown/code files. Returns page/character counts, truncates safely, and reports image-only or unsupported files explicitly instead of pretending to read them.
 - **Post-Condition Verification for Multi-Action Tasks**: `backend/kai_backend/verification.py` checks real effects instead of trusting `ok: true` — file writes/copies/moves are confirmed on disk, app launches require a confirmed window, and explicit tool verification flags are honoured. Multi-action batches now pass through VERIFYING; zero verified actions marks the task FAILED, partial verification marks it BLOCKED with the counts, and only a fully verified batch completes.
 - **Task Pause / Resume**: `pause_task`, `resume_task` tools and `/api/tasks/{id}/pause|resume` endpoints. Long-running sub-workers block at explicit `wait_if_paused()` checkpoints between reasoning steps, so a pause is cooperative rather than an abrupt kill; resuming continues from the same step. Cancelling a paused task releases the gate and surfaces `TaskCancelledError`.

@@ -47,6 +47,10 @@ This file exists so work can resume after a context reset without repeating the 
       never dispatched as commands.
 - [x] Hard utterance cap: `voice.max_utterance_seconds` (default 20 s).
 - [x] Wake-word follow-up window stays open while a mid-clause utterance is held.
+- [x] **Microphone recovery**: a capture supervisor restarts the audio stream after
+      device interruptions with bounded backoff, instead of disabling voice until a
+      manual restart. VAD state is reset on reconnect so a half-heard sentence is
+      not executed from stale buffers.
 - [x] Pure helpers isolated in `voice/utterance.py` (completeness, overlap merge,
       dedupe key) with unit coverage.
 
@@ -191,7 +195,7 @@ Evidence: `backend/tests/test_utterance.py` (27 tests) + full backend suite **12
 
 | Suite | Result |
 | --- | --- |
-| Backend pytest | 147 passed |
+| Backend pytest | 149 passed |
 | Frontend `tsc -b` + `vite build` | pass (chunk-size warning only) |
 | .NET `Kai.Core.Tests` | 40 passed |
 | Tauri `cargo check` | pass (CI builds frontend first) |
