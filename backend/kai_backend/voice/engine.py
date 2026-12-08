@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import ctypes
+import importlib
 import io
 import json
 import os
@@ -21,7 +22,6 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 import numpy as np
-import sounddevice as sd
 
 from ..config import get_app_data_dir
 from ..database import Database
@@ -29,6 +29,27 @@ from ..lexicon import TrilingualLexicon
 from .transcript_repair import repair_transcript
 from .utterance import dedupe_key, looks_incomplete
 from .wake_word import WakeWordGate
+
+
+class _LazySoundDevice:
+    """Load sounddevice on first use.
+
+    Importing sounddevice initializes PortAudio, which raises when no audio
+    server is available (for example on headless Linux machines and CI
+    runners). Deferring the import keeps the backend importable there.
+    """
+
+    _module: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        module = self._module
+        if module is None:
+            module = importlib.import_module("sounddevice")
+            self._module = module
+        return getattr(module, name)
+
+
+sd = _LazySoundDevice()
 
 _ORIG_HTTPX_CLIENT = httpx.AsyncClient
 

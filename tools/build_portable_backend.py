@@ -65,7 +65,6 @@ def main() -> None:
     smoke_modules = [
         "fastapi",
         "uvicorn",
-        "sounddevice",
         "edge_tts",
         "pyttsx3",
         "speech_recognition",
@@ -75,8 +74,15 @@ def main() -> None:
     # Vosk has no macOS wheels, so the macOS bundle intentionally omits it.
     if sys.platform != "darwin":
         smoke_modules.append("vosk")
-    smoke_modules.append("kai_backend.main")
-    smoke_code = f"import {', '.join(smoke_modules)}; print('PORTABLE_OK')"
+    # Importing sounddevice starts PortAudio, which fails on headless Linux
+    # runners without an audio server; check that the wheel is installed instead.
+    smoke_code = (
+        "import importlib.util\n"
+        f"import {', '.join(smoke_modules)}\n"
+        "assert importlib.util.find_spec('sounddevice'), 'sounddevice is not installed'\n"
+        "import kai_backend.main\n"
+        "print('PORTABLE_OK')\n"
+    )
 
     env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONUTF8": "1", "PYTHONPATH": str(out_dir)}
     out = subprocess.run(
