@@ -49,7 +49,7 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "resources/backend/**/*": "backend/"
+      "resources/backend/": "backend/"
     },
     "windows": {
       "webviewInstallMode": { "type": "embedBootstrapper" }
