@@ -13,7 +13,7 @@
 
   <Properties>
     <DisplayName>KAI Desktop</DisplayName>
-    <PublisherDisplayName>Ansh Limbani</PublisherDisplayName>
+    <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

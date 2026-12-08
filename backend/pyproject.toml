@@ -19,7 +19,9 @@ dependencies = [
     "edge-tts>=6.1.12",
     "pyttsx3>=2.98",
     "SpeechRecognition>=3.10.4",
-    "vosk>=0.3.45",
+    # Vosk ships wheels for Windows and Linux only; macOS uses the other STT
+    # providers (cloud, local faster-whisper) because no macOS wheel exists.
+    "vosk>=0.3.45; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]

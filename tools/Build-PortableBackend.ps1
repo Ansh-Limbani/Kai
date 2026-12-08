@@ -4,19 +4,48 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Native tools such as uv write normal progress to stderr. With
+# ErrorActionPreference=Stop, Windows PowerShell turns that into a terminating
+# error, so run native commands with a temporary non-terminating preference and
+# check their exit codes explicitly.
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments
+    )
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($exitCode -ne 0) {
+        throw "Command failed ($FilePath $($Arguments -join ' ')) with exit code $exitCode"
+    }
+}
+
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $backendSrc = Join-Path $projectRoot 'backend'
 if (-not $OutDir) {
     $OutDir = Join-Path $projectRoot 'release\backend'
 }
+# The smoke test changes directory, so keep every path absolute from here on.
+if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir = Join-Path (Get-Location).Path $OutDir
+}
+$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     throw 'uv is required to build a portable Python runtime. Install uv: https://docs.astral.sh/uv/'
 }
 
 Write-Output "Ensuring standalone CPython 3.11 via uv..."
-uv python install 3.11 | Out-Null
-$pythonExe = (uv python find 3.11 | Select-Object -First 1).Trim()
+Invoke-Native uv python install 3.11 | Out-Null
+$pythonExe = (Invoke-Native uv python find 3.11 | Select-Object -First 1).Trim()
 if (-not $pythonExe -or -not (Test-Path $pythonExe)) {
     throw "Could not locate uv standalone Python 3.11."
 }
@@ -61,10 +90,7 @@ if (Test-Path $extManaged) {
 }
 
 Write-Output "Installing KAI backend dependencies into portable runtime..."
-uv pip install --link-mode=copy --python $runtimePython --break-system-packages $backendSrc
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to install backend dependencies into $runtimeDir"
-}
+Invoke-Native uv pip install --link-mode=copy --python $runtimePython --break-system-packages $backendSrc
 
 # Ensure pywin32 DLLs are side-by-side with python.exe so COM/SAPI5/UIA work on every clean Windows PC
 $pywin32Sys = Join-Path $runtimeDir 'Lib\site-packages\pywin32_system32'
@@ -89,10 +115,7 @@ Push-Location $OutDir
 try {
     $env:PYTHONNOUSERSITE = '1'
     $env:PYTHONUTF8 = '1'
-    & $runtimePython -c "import sys, fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, win32api, uiautomation, kai_backend.main; print('PORTABLE_OK', sys.executable)"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Portable backend import smoke test failed!"
-    }
+    Invoke-Native $runtimePython -c "import sys, fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, win32api, uiautomation, kai_backend.main; print('PORTABLE_OK', sys.executable)"
 }
 finally {
     Pop-Location

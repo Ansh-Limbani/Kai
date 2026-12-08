@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
 import json
 import os
 import sys
@@ -9,6 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+if sys.platform == "win32":
+    import ctypes.wintypes
+
+    class _DATA_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", ctypes.wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_byte)),
+        ]
 
 
 def get_app_data_dir() -> Path:
@@ -22,13 +30,6 @@ def get_app_data_dir() -> Path:
         path = Path.home() / ".config" / "KAI"
     path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-class _DATA_BLOB(ctypes.Structure):
-    _fields_ = [
-        ("cbData", ctypes.wintypes.DWORD),
-        ("pbData", ctypes.POINTER(ctypes.c_byte)),
-    ]
 
 
 def dpapi_protect(data: bytes) -> bytes:

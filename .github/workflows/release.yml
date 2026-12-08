@@ -42,6 +42,9 @@ jobs:
           if (Test-Path src-tauri/target/release/WebView2Loader.dll) {
             Copy-Item src-tauri/target/release/WebView2Loader.dll release/WebView2Loader.dll -Force
           }
+          if (Test-Path release/backend) {
+            Remove-Item release/backend -Recurse -Force
+          }
           Copy-Item src-tauri/resources/backend release/backend -Recurse -Force
           Copy-Item README.md release/README.md -Force
           Copy-Item LICENSE release/LICENSE -Force
@@ -112,6 +115,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libportaudio2 portaudio19-dev espeak-ng ffmpeg
+      - name: Install AppImage FUSE runtime
+        run: |
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2 || true
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -132,6 +138,8 @@ jobs:
       - name: Build self-contained portable backend
         run: python3 tools/build_portable_backend.py src-tauri/resources/backend
       - name: Build Tauri Linux bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: ./frontend/node_modules/.bin/tauri build --bundles deb,appimage
       - name: Collect Linux artifacts
         run: |

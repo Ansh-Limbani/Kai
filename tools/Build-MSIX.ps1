@@ -1,7 +1,8 @@
 param(
     [string]$Version = '1.2.0.0',
-    [string]$PackageName = $(if ($env:KAI_MSIX_NAME) { $env:KAI_MSIX_NAME } else { 'AnshLimbani.KAIDesktop' }),
-    [string]$Publisher = $(if ($env:KAI_MSIX_PUBLISHER) { $env:KAI_MSIX_PUBLISHER } else { 'CN=Ansh-Limbani' }),
+    [string]$PackageName = $(if ($env:KAI_MSIX_NAME) { $env:KAI_MSIX_NAME } else { 'Haxiontech.KAIDesktop' }),
+    [string]$Publisher = $(if ($env:KAI_MSIX_PUBLISHER) { $env:KAI_MSIX_PUBLISHER } else { 'CN=3FF55681-A415-428E-BE9B-AA6E522633DF' }),
+    [string]$PublisherDisplayName = $(if ($env:KAI_MSIX_PUBLISHER_DISPLAY) { $env:KAI_MSIX_PUBLISHER_DISPLAY } else { 'Haxiontech' }),
     [string]$ReleaseDir = '',
     [switch]$CreateDevSignedCopy
 )
@@ -59,7 +60,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to generate Microsoft Store MSIX assets
 
 $templatePath = Join-Path $projectRoot 'packaging\msix\AppxManifest.xml.template'
 $manifestText = Get-Content -LiteralPath $templatePath -Raw
-$manifestText = $manifestText.Replace('__PACKAGE_NAME__', $PackageName).Replace('__PUBLISHER__', $Publisher).Replace('__VERSION__', $Version)
+$manifestText = $manifestText.Replace('__PACKAGE_NAME__', $PackageName).Replace('__PUBLISHER__', $Publisher).Replace('__PUBLISHER_DISPLAY_NAME__', $PublisherDisplayName).Replace('__VERSION__', $Version)
 Set-Content -LiteralPath (Join-Path $staging 'AppxManifest.xml') -Value $manifestText -Encoding UTF8
 
 $msixOut = Join-Path $ReleaseDir 'KAI-Desktop-Windows-x64.msix'

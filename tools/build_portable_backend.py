@@ -62,12 +62,28 @@ def main() -> None:
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
 
+    smoke_modules = [
+        "fastapi",
+        "uvicorn",
+        "sounddevice",
+        "edge_tts",
+        "pyttsx3",
+        "speech_recognition",
+        "PIL",
+        "mss",
+    ]
+    # Vosk has no macOS wheels, so the macOS bundle intentionally omits it.
+    if sys.platform != "darwin":
+        smoke_modules.append("vosk")
+    smoke_modules.append("kai_backend.main")
+    smoke_code = f"import {', '.join(smoke_modules)}; print('PORTABLE_OK')"
+
     env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONUTF8": "1", "PYTHONPATH": str(out_dir)}
     out = subprocess.run(
         [
             str(runtime_py),
             "-c",
-            "import fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, kai_backend.main; print('PORTABLE_OK')",
+            smoke_code,
         ],
         cwd=str(out_dir),
         env=env,
