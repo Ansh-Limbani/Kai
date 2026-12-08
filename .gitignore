@@ -17,6 +17,7 @@ frontend/.vite/
 
 # Python backend
 .venv/
+build/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -26,6 +27,8 @@ __pycache__/
 # Rust / Tauri
 src-tauri/target/
 src-tauri/gen/
+src-tauri/resources/backend/*
+!src-tauri/resources/backend/.gitkeep
 
 # Local runtime data & secrets
 *.db
@@ -36,6 +39,8 @@ src-tauri/gen/
 !.env.example
 *.pem
 *.key
+*.cer
+*.msix
 settings.bin
 
 # Cloud training exports & local model caches

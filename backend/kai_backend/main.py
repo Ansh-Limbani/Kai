@@ -467,25 +467,42 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
         """Open a native Windows folder chooser so users can attach any project directory."""
 
         def _pick_sync() -> str:
-            ps_script = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
-                "$owner = New-Object System.Windows.Forms.Form; "
-                "$owner.TopMost = $true; $owner.StartPosition = 'Manual'; $owner.Location = New-Object System.Drawing.Point(-32000, -32000); "
-                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                "$dlg.Description = 'Select a project folder for KAI'; "
-                "$dlg.ShowNewFolderButton = $true; "
-                "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }; "
-                "$owner.Dispose()"
-            )
-            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                creationflags=creation_flags,
-            )
-            return (proc.stdout or "").strip()
+            if sys.platform == "win32":
+                ps_script = (
+                    "Add-Type -AssemblyName System.Windows.Forms; "
+                    "$owner = New-Object System.Windows.Forms.Form; "
+                    "$owner.TopMost = $true; $owner.StartPosition = 'Manual'; $owner.Location = New-Object System.Drawing.Point(-32000, -32000); "
+                    "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                    "$dlg.Description = 'Select a project folder for KAI'; "
+                    "$dlg.ShowNewFolderButton = $true; "
+                    "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }; "
+                    "$owner.Dispose()"
+                )
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_script],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    creationflags=creation_flags,
+                )
+                return (proc.stdout or "").strip()
+            if sys.platform == "darwin":
+                proc = subprocess.run(
+                    ["osascript", "-e", 'POSIX path of (choose folder with prompt "Select a project folder for KAI")'],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                return (proc.stdout or "").strip() if proc.returncode == 0 else ""
+            for cmd in (
+                ["zenity", "--file-selection", "--directory", "--title=Select a project folder for KAI"],
+                ["kdialog", "--getexistingdirectory", str(Path.home())],
+            ):
+                if shutil.which(cmd[0]):
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                    return (proc.stdout or "").strip() if proc.returncode == 0 else ""
+            return ""
 
         try:
             selected = await asyncio.to_thread(_pick_sync)
@@ -773,6 +790,24 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
     @app.get("/api/voice/status", dependencies=[Depends(require_auth)])
     def voice_status() -> dict[str, Any]:
         return voice.get_status()
+
+    @app.get("/api/voice/health", dependencies=[Depends(require_auth)])
+    def voice_health(probe: bool = False) -> dict[str, Any]:
+        return voice.check_audio_permissions(probe_stream=probe)
+
+    @app.post("/api/voice/test-mic", dependencies=[Depends(require_auth)])
+    async def voice_test_mic() -> dict[str, Any]:
+        res = await asyncio.to_thread(voice.test_microphone)
+        if res.get("permission_required"):
+            await broadcast_with_companion_cache(
+                {
+                    "type": "permission_required",
+                    "kind": "microphone",
+                    "reason": res.get("reason") or "Microphone permission is required.",
+                    "health": res,
+                }
+            )
+        return res
 
     @app.get("/api/voice/devices", dependencies=[Depends(require_auth)])
     def voice_devices() -> list[dict[str, Any]]:

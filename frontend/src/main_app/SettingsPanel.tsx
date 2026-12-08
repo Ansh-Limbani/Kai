@@ -2,9 +2,11 @@ import React, { useEffect, useState } from "react";
 import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2, Zap } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
-import { listMonitors, type MonitorInfo } from "../shared/tauriBridge";
+import { playKaiSound } from "../shared/kaiSound";
+import { listMonitors, openOsPermissionSettings, type MonitorInfo } from "../shared/tauriBridge";
 import type {
   AnimationIntensity,
+  AudioHealthStatus,
   GujaratiIntentModelStatus,
   KaiFullSettings,
   MascotState,
@@ -58,6 +60,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [teachTool, setTeachTool] = useState("launch_application");
   const [teachIntent, setTeachIntent] = useState("");
   const [testingGuVoice, setTestingGuVoice] = useState(false);
+  const [audioHealth, setAudioHealth] = useState<AudioHealthStatus | null>(null);
+  const [audioCheckBusy, setAudioCheckBusy] = useState(false);
+  const [audioStatusMsg, setAudioStatusMsg] = useState("");
+
+  const refreshAudioHealth = async (probe = false) => {
+    setAudioCheckBusy(true);
+    try {
+      const h = await kaiApi.getVoiceHealth(probe);
+      setAudioHealth(h);
+      setAudioStatusMsg(h.reason || (h.ok ? "Microphone & speaker are ready." : "Check audio settings."));
+    } catch (err) {
+      setAudioStatusMsg(err instanceof Error ? err.message : "Could not check audio permissions.");
+    } finally {
+      setAudioCheckBusy(false);
+    }
+  };
 
   const refreshTrainingStats = async () => {
     try {
@@ -113,6 +131,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   useEffect(() => {
     void kaiApi.getVoices().then(setVoices).catch(() => {});
     void loadDevices();
+    void refreshAudioHealth(false);
     void refreshTrainingStats();
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
@@ -318,6 +337,86 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
       {tab === "voice" && (
         <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-5 text-xs">
+          <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-slate-100">Microphone &amp; Speaker Permissions</div>
+                <div className="text-[11px] text-slate-400">
+                  Mic: <span className={audioHealth?.mic_available ? "text-emerald-300" : "text-rose-300"}>
+                    {audioHealth?.mic_permission === "denied"
+                      ? "Blocked by OS Privacy"
+                      : audioHealth?.mic_available
+                        ? `Ready (${audioHealth.mic_device_count} device${audioHealth.mic_device_count === 1 ? "" : "s"})`
+                        : "Not Ready"}
+                  </span>{" "}
+                  · Speaker: <span className={audioHealth?.speaker_available ? "text-emerald-300" : "text-rose-300"}>
+                    {audioHealth?.speaker_available ? "Ready" : "Not Ready"}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+                      try {
+                        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+                        s.getTracks().forEach((tr) => tr.stop());
+                      } catch {
+                        // Fall through to OS settings
+                      }
+                    }
+                    await openOsPermissionSettings("microphone");
+                    await refreshAudioHealth(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-medium"
+                >
+                  Allow Mic / Privacy Settings
+                </button>
+                <button
+                  type="button"
+                  disabled={audioCheckBusy}
+                  onClick={async () => {
+                    setAudioCheckBusy(true);
+                    try {
+                      const res = await kaiApi.testMicrophone();
+                      setAudioHealth(res);
+                      setAudioStatusMsg(
+                        res.ok
+                          ? `Mic test passed (signal ${Math.round((res.level ?? 0) * 100)}%).`
+                          : res.reason || "Microphone test failed."
+                      );
+                    } finally {
+                      setAudioCheckBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-slate-200 disabled:opacity-50"
+                >
+                  Test Mic
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playKaiSound("spark", true);
+                    void kaiApi.testSpeak({ text: "KAI speaker test is working." });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-slate-200"
+                >
+                  Test Speaker
+                </button>
+                <button
+                  type="button"
+                  disabled={audioCheckBusy}
+                  onClick={() => void refreshAudioHealth(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 disabled:opacity-50"
+                >
+                  Re-check
+                </button>
+              </div>
+            </div>
+            {audioStatusMsg && <div className="text-[11px] text-amber-200/90">{audioStatusMsg}</div>}
+          </div>
+
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/25 flex items-center justify-between gap-4">
             <div>
               <div className="font-semibold text-amber-200">Session Wake-Word Microphone ("Hey KAI")</div>
@@ -1067,28 +1166,44 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <p className="text-slate-400">
               Control which Windows capabilities KAI can invoke. Catastrophic OS commands remain blocked, and confirmations can be enabled or bypassed.
             </p>
-            <button
-              onClick={() =>
-                update({
-                  permissions: {
-                    allow_application_launch: true,
-                    allow_file_operations: true,
-                    allow_browser_open: true,
-                    allow_screen_reading: true,
-                    allow_ui_automation: true,
-                    allow_antigravity_integration: true,
-                    allow_shell_commands: true,
-                    allow_elevated_operations: true,
-                    confirm_destructive_actions: false,
-                    confirm_external_actions: false,
-                    autonomous_mode: true,
-                  },
-                })
-              }
-              className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-semibold"
-            >
-              Grant Full Autonomous Access
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void openOsPermissionSettings("microphone")}
+                className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-slate-200"
+              >
+                OS Mic Privacy
+              </button>
+              <button
+                type="button"
+                onClick={() => void openOsPermissionSettings("sound")}
+                className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-slate-200"
+              >
+                OS Sound Settings
+              </button>
+              <button
+                onClick={() =>
+                  update({
+                    permissions: {
+                      allow_application_launch: true,
+                      allow_file_operations: true,
+                      allow_browser_open: true,
+                      allow_screen_reading: true,
+                      allow_ui_automation: true,
+                      allow_antigravity_integration: true,
+                      allow_shell_commands: true,
+                      allow_elevated_operations: true,
+                      confirm_destructive_actions: false,
+                      confirm_external_actions: false,
+                      autonomous_mode: true,
+                    },
+                  })
+                }
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-semibold"
+              >
+                Grant Full Autonomous Access
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[

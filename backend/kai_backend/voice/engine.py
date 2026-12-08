@@ -8,7 +8,9 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -317,16 +319,219 @@ class VoiceEngine:
             {"id": "hi-IN-SwaraNeural", "label": "Swara (Hindi Natural Female)", "engine": "edge"},
             {"id": "hi-IN-MadhurNeural", "label": "Madhur (Hindi Natural Male)", "engine": "edge"},
         ]
+        com_ok = self._com_init()
         try:
             import pyttsx3  # type: ignore
 
             eng = pyttsx3.init()
             for v in eng.getProperty("voices") or []:
-                voices.append({"id": str(v.id), "label": f"{v.name} (Instant Offline Windows)", "engine": "sapi"})
+                voices.append({"id": str(v.id), "label": f"{v.name} (Instant Offline Voice)", "engine": "sapi"})
             eng.stop()
         except Exception:
             pass
+        finally:
+            self._com_uninit(com_ok)
         return voices
+
+    @staticmethod
+    def _com_init() -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            import pythoncom  # type: ignore
+
+            pythoncom.CoInitialize()
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _com_uninit(initialized: bool) -> None:
+        if not initialized or sys.platform != "win32":
+            return
+        try:
+            import pythoncom  # type: ignore
+
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _windows_mic_consent() -> tuple[str, str | None]:
+        """Inspect Windows CapabilityAccessManager microphone permission for desktop apps."""
+        if sys.platform != "win32":
+            return "unknown", None
+        try:
+            import winreg
+
+            checks = [
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+                    "Windows system microphone access is turned off in Settings.",
+                ),
+                (
+                    winreg.HKEY_CURRENT_USER,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+                    "Windows Microphone access is disabled for your account.",
+                ),
+                (
+                    winreg.HKEY_CURRENT_USER,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+                    "Windows desktop apps are blocked from accessing your microphone.",
+                ),
+            ]
+            saw_allow = False
+            for hive, subkey, msg in checks:
+                try:
+                    with winreg.OpenKey(hive, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, "Value")
+                        low = str(val or "").strip().lower()
+                        if low == "deny":
+                            return "denied", msg
+                        if low == "allow":
+                            saw_allow = True
+                except OSError:
+                    continue
+            return ("granted" if saw_allow else "unknown"), None
+        except Exception:
+            return "unknown", None
+
+    def check_audio_permissions(self, *, probe_stream: bool = False) -> dict[str, Any]:
+        """Return real microphone & speaker device/permission status for UI prompts."""
+        mic_perm, perm_reason = self._windows_mic_consent()
+        input_devs: list[dict[str, Any]] = []
+        output_devs: list[dict[str, Any]] = []
+        default_in_name: str | None = None
+        default_out_name: str | None = None
+        mic_err: str | None = perm_reason
+        speaker_err: str | None = None
+
+        try:
+            all_devs = sd.query_devices()
+            for idx, dev in enumerate(all_devs):
+                raw_name = str(dev.get("name") or f"Device {idx}").strip()
+                if int(dev.get("max_input_channels", 0)) > 0:
+                    input_devs.append({"index": idx, "name": raw_name})
+                if int(dev.get("max_output_channels", 0)) > 0:
+                    output_devs.append({"index": idx, "name": raw_name})
+            try:
+                din = sd.query_devices(kind="input")
+                default_in_name = str(din.get("name") or "").strip() or None
+            except Exception:
+                pass
+            try:
+                dout = sd.query_devices(kind="output")
+                default_out_name = str(dout.get("name") or "").strip() or None
+            except Exception:
+                pass
+        except Exception as exc:
+            mic_err = mic_err or f"Audio device query failed: {exc}"
+            speaker_err = f"Speaker device query failed: {exc}"
+
+        mic_available = len(input_devs) > 0 and mic_perm != "denied"
+        speaker_available = len(output_devs) > 0
+
+        if not input_devs and not mic_err:
+            mic_err = "No microphone input device was detected on this PC."
+        if not output_devs and not speaker_err:
+            speaker_err = "No speaker or audio output device was detected on this PC."
+
+        if probe_stream and mic_available:
+            configured_dev = self.db.get_settings().voice.input_device
+            if configured_dev is not None and not any(d["index"] == configured_dev for d in input_devs):
+                configured_dev = None
+            try:
+                sr, bs = _resolve_input_stream_params(configured_dev, self.SAMPLE_RATE)
+                with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=bs, device=configured_dev):
+                    pass
+                mic_perm = "granted"
+            except Exception as exc:
+                err_s = str(exc)
+                low_e = err_s.lower()
+                if any(tok in low_e for tok in ("permission", "denied", "access", "-9999", "unanticipated host error")):
+                    mic_perm = "denied"
+                    mic_err = f"Microphone access was blocked by the OS or another app ({err_s})."
+                else:
+                    mic_err = f"Could not open microphone ({err_s})."
+                mic_available = False
+
+        if probe_stream and speaker_available:
+            try:
+                sd.check_output_settings(channels=1)
+            except Exception as exc:
+                speaker_err = f"Speaker output unavailable ({exc})."
+                speaker_available = False
+
+        tts_available = False
+        try:
+            import edge_tts  # type: ignore  # noqa: F401
+            tts_available = True
+        except Exception:
+            pass
+        if not tts_available:
+            try:
+                import pyttsx3  # type: ignore  # noqa: F401
+                tts_available = True
+            except Exception:
+                pass
+
+        reason = mic_err or speaker_err
+        needs_attention = (mic_perm == "denied") or (not mic_available) or (not speaker_available)
+        return {
+            "ok": not needs_attention,
+            "os": sys.platform,
+            "mic_permission": mic_perm,
+            "mic_available": mic_available,
+            "mic_device_count": len(input_devs),
+            "mic_default_device": default_in_name,
+            "mic_error": mic_err,
+            "speaker_available": speaker_available,
+            "speaker_device_count": len(output_devs),
+            "speaker_default_device": default_out_name,
+            "speaker_error": speaker_err,
+            "tts_available": tts_available,
+            "needs_attention": needs_attention,
+            "reason": reason,
+        }
+
+    def test_microphone(self, seconds: float = 0.65) -> dict[str, Any]:
+        """Record a brief audio sample to verify microphone permission and live input signal."""
+        health = self.check_audio_permissions(probe_stream=True)
+        if not health["mic_available"]:
+            return {"ok": False, "permission_required": health["mic_permission"] == "denied", **health}
+        dev = self.db.get_settings().voice.input_device
+        if dev is not None and not any(d["index"] == dev for d in self.list_input_devices()):
+            dev = None
+        try:
+            sr, bs = _resolve_input_stream_params(dev, self.SAMPLE_RATE)
+            chunks: list[np.ndarray] = []
+            frames = max(4, int(round((seconds * sr) / max(1, bs))))
+            with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=bs, device=dev) as stream:
+                for _ in range(frames):
+                    data, _ = stream.read(bs)
+                    chunks.append(data.reshape(-1).copy())
+            samples = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.int16)
+            centered = samples.astype(np.float32) - float(np.mean(samples))
+            rms = float(np.sqrt(np.mean(centered ** 2))) / 32768.0
+            return {
+                "ok": True,
+                "permission_required": False,
+                "level": round(min(1.0, rms * 8.0), 4),
+                "sample_rate": sr,
+                **health,
+            }
+        except Exception as exc:
+            err_s = str(exc)
+            perm = "denied" if any(t in err_s.lower() for t in ("permission", "denied", "access", "-9999")) else health["mic_permission"]
+            return {
+                "ok": False,
+                "permission_required": perm == "denied",
+                "mic_permission": perm,
+                "mic_available": False,
+                "mic_error": f"Microphone test failed: {err_s}",
+                "reason": f"Microphone test failed: {err_s}",
+            }
 
     async def apply_settings(self) -> None:
         voice_cfg = self.db.get_settings().voice
@@ -345,14 +550,32 @@ class VoiceEngine:
         self._stream_thread = threading.Thread(target=self._audio_capture_loop, daemon=True, name="kai-voice-capture")
         self._stream_thread.start()
 
+    async def _guard_microphone_ready(self) -> dict[str, Any] | None:
+        """Check microphone permission/device before opening capture; broadcast prompt if blocked."""
+        health = self.check_audio_permissions(probe_stream=False)
+        if health["mic_permission"] == "denied":
+            msg = health.get("mic_error") or "Microphone permission is required."
+            await self.broadcast({"type": "permission_required", "kind": "microphone", "reason": msg, "health": health})
+            await self.broadcast({"type": "companion_status", "state": "error", "message": "Mic permission needed"})
+            return {"ok": False, "permission_required": True, "kind": "microphone", "error": msg, "health": health, **self.get_status()}
+        if health["mic_device_count"] == 0:
+            msg = health.get("mic_error") or "No microphone was detected on this device."
+            await self.broadcast({"type": "permission_required", "kind": "microphone", "reason": msg, "health": health})
+            await self.broadcast({"type": "companion_status", "state": "error", "message": "No mic detected"})
+            return {"ok": False, "permission_required": True, "kind": "microphone", "error": msg, "health": health, **self.get_status()}
+        return None
+
     async def start_live_voice(self) -> dict[str, Any]:
         """Start instant continuous real-time duplex voice chat (user-initiated)."""
+        blocked = await self._guard_microphone_ready()
+        if blocked is not None:
+            return blocked
         self.stop_speaking()
         self._live_voice = True
         self._ensure_capture_thread()
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
         await self.broadcast({"type": "companion_status", "state": "listening", "message": "Live voice active — speak anytime!"})
-        return self.get_status()
+        return {"ok": True, **self.get_status()}
 
     async def stop_live_voice(self) -> dict[str, Any]:
         self._live_voice = False
@@ -371,6 +594,9 @@ class VoiceEngine:
 
     async def start_background_listening(self) -> dict[str, Any]:
         """Only starts when user explicitly turns on background listening."""
+        blocked = await self._guard_microphone_ready()
+        if blocked is not None:
+            return blocked
         settings = self.db.get_settings()
         if not settings.voice.background_listening:
             settings.voice.background_listening = True
@@ -384,7 +610,7 @@ class VoiceEngine:
             )
         self._ensure_capture_thread()
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
-        return self.get_status()
+        return {"ok": True, **self.get_status()}
 
     async def stop_background_listening(self, *, persist: bool = True) -> dict[str, Any]:
         self.gate.is_awake = False
@@ -409,6 +635,9 @@ class VoiceEngine:
         return self.get_status()
 
     async def start_push_to_talk(self) -> dict[str, Any]:
+        blocked = await self._guard_microphone_ready()
+        if blocked is not None:
+            return blocked
         self._ptt_frames = []
         self._ptt_active = True
         self.stop_speaking()
@@ -416,7 +645,7 @@ class VoiceEngine:
         if not self._running:
             threading.Thread(target=self._ptt_capture_loop, daemon=True, name="kai-ptt-listener").start()
         await self.broadcast({"type": "voice_status", "status": self.get_status()})
-        return self.get_status()
+        return {"ok": True, **self.get_status()}
 
     async def stop_push_to_talk(self) -> dict[str, Any]:
         self._ptt_active = False
@@ -443,8 +672,20 @@ class VoiceEngine:
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self.broadcast(payload), self._loop)
 
-    def _ptt_capture_loop(self) -> None:
+    def _resolve_valid_input_device(self) -> int | None:
         device = self.db.get_settings().voice.input_device
+        if device is None:
+            return None
+        try:
+            devs = sd.query_devices()
+            if 0 <= int(device) < len(devs) and int(devs[int(device)].get("max_input_channels", 0)) > 0:
+                return int(device)
+        except Exception:
+            pass
+        return None
+
+    def _ptt_capture_loop(self) -> None:
+        device = self._resolve_valid_input_device()
         stream_rate, block_size = _resolve_input_stream_params(device, self.SAMPLE_RATE)
         try:
             with sd.InputStream(samplerate=stream_rate, channels=1, dtype="int16", blocksize=block_size, device=device) as stream:
@@ -458,7 +699,15 @@ class VoiceEngine:
                     rms = float(np.sqrt(np.mean(centered ** 2))) / 32768.0
                     self._emit_sync({"type": "mic_level", "level": min(1.0, rms * 8.0)})
         except Exception as exc:
-            self._emit_sync({"type": "voice_error", "error": f"Microphone unavailable: {exc}"})
+            err_s = str(exc)
+            self._emit_sync({"type": "voice_error", "error": f"Microphone unavailable: {err_s}"})
+            if any(tok in err_s.lower() for tok in ("permission", "denied", "access", "-9999", "no default input", "invalid device")):
+                self._emit_sync({
+                    "type": "permission_required",
+                    "kind": "microphone",
+                    "reason": f"Microphone unavailable or blocked: {err_s}",
+                    "health": self.check_audio_permissions(probe_stream=False),
+                })
         finally:
             self._mic_active = False
 
@@ -489,7 +738,7 @@ class VoiceEngine:
                     )
 
     def _audio_capture_session(self) -> None:
-        device = self.db.get_settings().voice.input_device
+        device = self._resolve_valid_input_device()
         stream_rate, block_size = _resolve_input_stream_params(device, self.SAMPLE_RATE)
         pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=12)  # ~360ms pre-roll protects soft starts
         speech_buffer: list[np.ndarray] = []
@@ -1336,43 +1585,55 @@ class VoiceEngine:
             return configured_voice if configured_voice.startswith("hi-IN-") else "hi-IN-SwaraNeural"
         return configured_voice
 
+    @staticmethod
+    def _can_play_mp3() -> bool:
+        if os.name == "nt":
+            return True
+        if sys.platform == "darwin":
+            return shutil.which("afplay") is not None
+        return any(shutil.which(p) for p in ("ffplay", "mpg123", "cvlc"))
+
     def _tts_synth_loop(self) -> None:
+        com_ok = self._com_init()
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        while True:
-            epoch, text, lang_hint = self._tts_text_q.get()
-            if epoch != self._speech_epoch:
-                continue
-            cfg = self.db.get_settings().voice
-            if not cfg.tts_enabled or cfg.tts_muted:
-                continue
-            eff_hint = lang_hint or (cfg.stt_language if cfg.stt_language in ("gu", "gu_en") else "")
-            if eff_hint == "gu_en":
-                eff_hint = "gu"
-            selected_voice = self._pick_voice_for_text(
-                text,
-                cfg.tts_voice,
-                lang_hint=eff_hint,
-                gujarati_voice=getattr(cfg, "gujarati_tts_voice", "gu-IN-DhwaniNeural"),
-            )
-            out_path: Path | None = None
-            is_wav = False
-            try:
-                if cfg.tts_engine in ("auto", "edge") and selected_voice.endswith("Neural"):
-                    out_path = loop.run_until_complete(
-                        asyncio.wait_for(self._synth_edge_file(text, selected_voice, cfg.tts_speed), timeout=8.0)
-                    )
-                    is_wav = False
-                if out_path is None and epoch == self._speech_epoch:
-                    out_path = self._synth_sapi_wav(text, selected_voice, cfg.tts_speed)
-                    is_wav = True
-                if out_path and epoch == self._speech_epoch:
-                    self._tts_audio_q.put((epoch, out_path, is_wav))
-                elif out_path:
-                    out_path.unlink(missing_ok=True)
-            except Exception:
-                if out_path:
-                    out_path.unlink(missing_ok=True)
+        try:
+            while True:
+                epoch, text, lang_hint = self._tts_text_q.get()
+                if epoch != self._speech_epoch:
+                    continue
+                cfg = self.db.get_settings().voice
+                if not cfg.tts_enabled or cfg.tts_muted:
+                    continue
+                eff_hint = lang_hint or (cfg.stt_language if cfg.stt_language in ("gu", "gu_en") else "")
+                if eff_hint == "gu_en":
+                    eff_hint = "gu"
+                selected_voice = self._pick_voice_for_text(
+                    text,
+                    cfg.tts_voice,
+                    lang_hint=eff_hint,
+                    gujarati_voice=getattr(cfg, "gujarati_tts_voice", "gu-IN-DhwaniNeural"),
+                )
+                out_path: Path | None = None
+                is_wav = False
+                try:
+                    if cfg.tts_engine in ("auto", "edge") and selected_voice.endswith("Neural") and self._can_play_mp3():
+                        out_path = loop.run_until_complete(
+                            asyncio.wait_for(self._synth_edge_file(text, selected_voice, cfg.tts_speed), timeout=8.0)
+                        )
+                        is_wav = False
+                    if out_path is None and epoch == self._speech_epoch:
+                        out_path = self._synth_sapi_wav(text, selected_voice, cfg.tts_speed)
+                        is_wav = True
+                    if out_path and epoch == self._speech_epoch:
+                        self._tts_audio_q.put((epoch, out_path, is_wav))
+                    elif out_path:
+                        out_path.unlink(missing_ok=True)
+                except Exception:
+                    if out_path:
+                        out_path.unlink(missing_ok=True)
+        finally:
+            self._com_uninit(com_ok)
 
     def _tts_play_loop(self) -> None:
         while True:
@@ -1449,13 +1710,43 @@ class VoiceEngine:
             pass
 
     def _play_mp3_winmm(self, mp3_path: Path, epoch: int) -> None:
+        if sys.platform == "darwin":
+            afplay = shutil.which("afplay")
+            if afplay:
+                proc = subprocess.Popen([afplay, str(mp3_path)])
+                while proc.poll() is None:
+                    if epoch != self._speech_epoch:
+                        proc.terminate()
+                        break
+                    time.sleep(0.04)
+            return
         if os.name != "nt":
+            for player in (
+                ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(mp3_path)],
+                ["mpg123", "-q", str(mp3_path)],
+                ["cvlc", "--play-and-exit", "--intf", "dummy", str(mp3_path)],
+            ):
+                if shutil.which(player[0]):
+                    proc = subprocess.Popen(player, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    while proc.poll() is None:
+                        if epoch != self._speech_epoch:
+                            proc.terminate()
+                            break
+                        time.sleep(0.04)
+                    return
             return
         alias = f"kai_tts_{uuid.uuid4().hex[:6]}"
         self._mci_alias = alias
         winmm = ctypes.windll.winmm
-        winmm.mciSendStringW(f'open "{mp3_path}" type mpegvideo alias {alias}', None, 0, None)
-        winmm.mciSendStringW(f"play {alias}", None, 0, None)
+        open_rc = winmm.mciSendStringW(f'open "{mp3_path}" type mpegvideo alias {alias}', None, 0, None)
+        if open_rc != 0:
+            self._mci_alias = None
+            return
+        play_rc = winmm.mciSendStringW(f"play {alias}", None, 0, None)
+        if play_rc != 0:
+            winmm.mciSendStringW(f"close {alias}", None, 0, None)
+            self._mci_alias = None
+            return
         buf = ctypes.create_unicode_buffer(64)
         while epoch == self._speech_epoch:
             winmm.mciSendStringW(f"status {alias} mode", buf, 64, None)

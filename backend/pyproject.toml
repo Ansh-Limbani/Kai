@@ -1,6 +1,6 @@
 [project]
 name = "kai-backend"
-version = "1.1.0"
+version = "1.2.0"
 description = "KAI Desktop Companion & AI Agent Python Backend"
 requires-python = ">=3.11,<3.13"
 dependencies = [
@@ -12,8 +12,8 @@ dependencies = [
     "python-multipart>=0.0.12",
     "pillow>=10.4.0",
     "mss>=9.0.1",
-    "pywin32>=308",
-    "uiautomation>=2.0.20",
+    "pywin32>=308; sys_platform == 'win32'",
+    "uiautomation>=2.0.20; sys_platform == 'win32'",
     "sounddevice>=0.5.0",
     "numpy>=1.26.0",
     "edge-tts>=6.1.12",

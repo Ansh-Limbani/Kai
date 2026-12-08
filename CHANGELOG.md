@@ -2,6 +2,15 @@
 
 All notable changes to KAI Desktop are documented in this file.
 
+## [1.2.0] - 2026-12-08
+
+### Fixed & Added
+- **Self-Contained Portable Backend Runtime**: Replaced the non-portable `.venv` copy in release builds with a relocatable standalone CPython 3.11 runtime (`tools/Build-PortableBackend.ps1` and `tools/build_portable_backend.py`) plus bundled `pywin32` DLLs so chat, voice, settings, and all buttons work out of the box on every PC/laptop without Python installed.
+- **Cross-Platform Desktop Support**: Guarded Windows-only Win32/registry/UIA modules across Rust (`src-tauri`) and Python (`kai_backend`) and added macOS & Linux support for backend launching, audio playback (`afplay`/`ffplay`/`mpg123`), URL/app opening, and folder dialogs. Multi-OS desktop release builds (Windows, macOS, Linux; not Android/iOS) added to `.github/workflows/release.yml`.
+- **Microphone & Speaker Permission Prompts**: Added `/api/voice/health`, `/api/voice/test-mic`, Windows Microphone Privacy ConsentStore detection, interactive Microphone & Speaker Permission dialog in Main Studio, inline permission prompt in the Companion overlay, and one-click OS Privacy/Sound settings launch (`open_os_permission_settings`).
+- **Windows TTS COM Thread Safety**: Initialized/uninitialized COM (`pythoncom.CoInitialize`) on TTS background threads and voice enumeration to eliminate SAPI5 `0x80010108` crashes and silent TTS failures, and verified WinMM MCI playback return codes.
+- **Windows Installer & Microsoft Store MSIX**: Updated `tauri.conf.json` to bundle `backend/` into NSIS (`KAI-Setup-Windows-x64.exe`), and added `packaging/msix/AppxManifest.xml.template`, `tools/generate_store_assets.py`, `tools/Build-MSIX.ps1`, and `docs/MICROSOFT_STORE_PUBLISH.md` to build Microsoft Store `.msix` packages (`KAI-Desktop-Windows-x64.msix`).
+
 ## [Unreleased]
 
 ### Added

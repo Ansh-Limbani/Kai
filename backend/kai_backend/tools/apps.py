@@ -7,13 +7,22 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
-import winreg
+import webbrowser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import win32gui
+if sys.platform == "win32":
+    import winreg
+else:
+    winreg = None  # type: ignore[assignment]
+
+try:
+    import win32gui
+except ImportError:
+    win32gui = None  # type: ignore[assignment]
 
 from ..security import SecurityGate, is_shell_command_blocked
 from .app_catalog import AppSpec, clean_app_query, lookup_app_spec, score_name_match
@@ -151,6 +160,8 @@ def _get_shortcut_apps(*, refresh: bool = False) -> list[tuple[str, str]]:
 
 def _get_app_paths_exes(*, refresh: bool = False) -> dict[str, str]:
     global _APP_PATHS_CACHE
+    if winreg is None:
+        return {}
     now = time.time()
     if not refresh and _APP_PATHS_CACHE and _APP_PATHS_CACHE[1] and (now - _APP_PATHS_CACHE[0]) < 60:
         return _APP_PATHS_CACHE[1]
@@ -203,6 +214,8 @@ def _get_app_paths_exes(*, refresh: bool = False) -> dict[str, str]:
 def _get_uninstall_registry_apps(*, refresh: bool = False) -> list[tuple[str, str]]:
     """Discover installed Win32 desktop applications via Windows Uninstall registry keys."""
     global _UNINSTALL_APPS_CACHE
+    if winreg is None:
+        return []
     now = time.time()
     if not refresh and _UNINSTALL_APPS_CACHE and _UNINSTALL_APPS_CACHE[1] and (now - _UNINSTALL_APPS_CACHE[0]) < 90:
         return _UNINSTALL_APPS_CACHE[1]
@@ -417,9 +430,17 @@ def open_url(url: str) -> dict[str, Any]:
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return {"ok": False, "error": f"Invalid HTTP/HTTPS URL: {url}"}
+    clean_url = url.strip()
     if os.name == "nt":
-        os.startfile(url.strip())  # type: ignore[attr-defined]
-    return {"ok": True, "url": url.strip(), "message": f"Opened {url.strip()}"}
+        os.startfile(clean_url)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", clean_url])
+    else:
+        if not webbrowser.open(clean_url):
+            opener = shutil.which("xdg-open")
+            if opener:
+                subprocess.Popen([opener, clean_url])
+    return {"ok": True, "url": clean_url, "message": f"Opened {clean_url}"}
 
 
 def _try_launch_candidate(kind: str, value: str) -> tuple[bool, str]:
@@ -541,19 +562,38 @@ def launch_application(target: str, new_window: bool = False, wait_for_window: f
     if maybe_url:
         return open_url(maybe_url)
 
-    # Direct existing local file/directory or special Windows folder
+    # Direct existing local file/directory or special folder
     special = _resolve_special_folder(raw)
     if special is not None:
         if os.name == "nt":
             subprocess.Popen(["explorer.exe", str(special)])
-        return {"ok": True, "target": raw, "launched": str(special), "message": f"Opened {special} in File Explorer."}
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(special)])
+        else:
+            subprocess.Popen([shutil.which("xdg-open") or "xdg-open", str(special)])
+        return {"ok": True, "target": raw, "launched": str(special), "message": f"Opened {special}."}
 
     if Path(raw).exists():
         try:
-            os.startfile(raw)  # type: ignore[attr-defined]
+            if os.name == "nt":
+                os.startfile(raw)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", raw])
+            else:
+                subprocess.Popen([shutil.which("xdg-open") or "xdg-open", raw])
             return {"ok": True, "target": raw, "launched": raw, "message": f"Opened {raw}."}
         except OSError as exc:
             return {"ok": False, "error": f"Failed to open {raw}: {exc}"}
+
+    if os.name != "nt":
+        if sys.platform == "darwin":
+            proc = subprocess.run(["open", "-a", raw], capture_output=True, text=True)
+            if proc.returncode == 0:
+                return {"ok": True, "target": raw, "launched": raw, "message": f"Launched {raw}."}
+        exe = shutil.which(raw) or shutil.which(raw.lower())
+        if exe:
+            subprocess.Popen([exe])
+            return {"ok": True, "target": raw, "launched": exe, "message": f"Launched {raw}."}
 
     cleaned, hints = clean_app_query(raw)
     if not cleaned:
@@ -1030,6 +1070,20 @@ async def launch_terminal(
         )
         if not decision.get("approved"):
             return {"ok": False, "error": "Terminal command cancelled by user."}
+
+    if os.name != "nt":
+        if sys.platform == "darwin":
+            if command:
+                subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "cd {cwd} && {command}"'])
+            else:
+                subprocess.Popen(["open", "-a", "Terminal", cwd])
+            return {"ok": True, "working_dir": cwd, "message": f"Opened Terminal in {cwd}."}
+        for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
+            t_bin = shutil.which(term)
+            if t_bin:
+                subprocess.Popen([t_bin], cwd=cwd)
+                return {"ok": True, "working_dir": cwd, "message": f"Opened {term} in {cwd}."}
+        return {"ok": False, "error": "No supported terminal emulator found."}
 
     wt = shutil.which("wt.exe")
     if wt:

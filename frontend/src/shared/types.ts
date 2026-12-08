@@ -216,6 +216,31 @@ export interface VoiceStatus {
   wake_word_enabled: boolean;
   wake_word_sensitivity: number;
   vosk_available: boolean;
+  ok?: boolean;
+  permission_required?: boolean;
+  kind?: string;
+  error?: string;
+  health?: AudioHealthStatus;
+}
+
+export interface AudioHealthStatus {
+  ok: boolean;
+  os: string;
+  mic_permission: "granted" | "denied" | "unknown" | string;
+  mic_available: boolean;
+  mic_device_count: number;
+  mic_default_device: string | null;
+  mic_error: string | null;
+  speaker_available: boolean;
+  speaker_device_count: number;
+  speaker_default_device: string | null;
+  speaker_error: string | null;
+  tts_available: boolean;
+  needs_attention: boolean;
+  reason: string | null;
+  permission_required?: boolean;
+  level?: number;
+  sample_rate?: number;
 }
 
 export interface CompanionLiveStatus {

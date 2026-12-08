@@ -45,6 +45,7 @@ import {
   listenTauriEvent,
   moveCompanionBy,
   openMainWindow,
+  openOsPermissionSettings,
   resizeCompanionWindow,
   setCompanionHitRects,
   type HitRect,
@@ -98,6 +99,7 @@ export const CompanionApp: React.FC = () => {
   const [embers, setEmbers] = useState<Array<{ id: number; x: number; y: number; cyan: boolean }>>([]);
   const [hoverMascot, setHoverMascot] = useState(false);
   const [pointerNorm, setPointerNorm] = useState<{ x: number; y: number } | null>(null);
+  const [micPermissionMsg, setMicPermissionMsg] = useState<string | null>(null);
   const reactionResetRef = useRef<number | null>(null);
   const comboResetRef = useRef<number | null>(null);
   const overdriveResetRef = useRef<number | null>(null);
@@ -271,6 +273,17 @@ export const CompanionApp: React.FC = () => {
         setPanelOpen(true);
       } else if (t === "confirmation_resolved") {
         setPendingConf((prev) => (prev && prev.id === ev.id ? null : prev));
+      } else if (t === "permission_required") {
+        const msg = String(ev.reason || "Microphone permission is required.");
+        setMicPermissionMsg(msg);
+        setCompanion({ state: "error", message: msg });
+        setBubbleVisible(true);
+      } else if (t === "voice_error") {
+        const msg = String(ev.error || "").trim();
+        if (msg) {
+          setCompanion({ state: "error", message: msg });
+          setBubbleVisible(true);
+        }
       }
     });
 
@@ -487,32 +500,77 @@ export const CompanionApp: React.FC = () => {
     const txt = (textOverride ?? input).trim();
     if (!txt) return;
     if (!textOverride) setInput("");
-    const res = await kaiApi.sendMessage({
-      conversation_id: activeConvId,
-      text: txt,
-      source: "companion",
-      speak_reply: Boolean(
-        voice?.tts_muted === false &&
-          settings?.voice.tts_enabled &&
-          (settings?.voice.speak_text_replies || voice?.live_voice || voice?.background_listening)
-      ),
-    });
-    setActiveConvId(res.conversation_id);
+    try {
+      const res = await kaiApi.sendMessage({
+        conversation_id: activeConvId,
+        text: txt,
+        source: "companion",
+        speak_reply: Boolean(
+          voice?.tts_muted === false &&
+            settings?.voice.tts_enabled &&
+            (settings?.voice.speak_text_replies || voice?.live_voice || voice?.background_listening)
+        ),
+      });
+      setActiveConvId(res.conversation_id);
+    } catch (err) {
+      if (!textOverride) setInput(txt);
+      const msg = err instanceof Error ? err.message : "Backend not connected yet.";
+      setCompanion({ state: "error", message: msg });
+      setBubbleVisible(true);
+    }
   };
 
   const toggleBackgroundListening = async () => {
-    if (voice?.background_listening) {
-      await kaiApi.stopBackgroundListening();
-    } else {
-      await kaiApi.startBackgroundListening();
+    try {
+      const res = voice?.background_listening
+        ? await kaiApi.stopBackgroundListening()
+        : await kaiApi.startBackgroundListening();
+      if (res?.permission_required) {
+        const msg = res.error || "Microphone permission is required.";
+        setMicPermissionMsg(msg);
+        setPanelOpen(true);
+      } else {
+        setMicPermissionMsg(null);
+      }
+    } catch (err) {
+      setCompanion({ state: "error", message: err instanceof Error ? err.message : "Mic toggle failed." });
+      setBubbleVisible(true);
     }
   };
 
   const handleLiveVoiceToggle = async () => {
-    if (voice?.live_voice) {
-      await kaiApi.stopLiveVoice();
-    } else {
-      await kaiApi.startLiveVoice();
+    try {
+      const res = voice?.live_voice ? await kaiApi.stopLiveVoice() : await kaiApi.startLiveVoice();
+      if (res?.permission_required) {
+        const msg = res.error || "Microphone permission is required.";
+        setMicPermissionMsg(msg);
+        setPanelOpen(true);
+      } else {
+        setMicPermissionMsg(null);
+      }
+    } catch (err) {
+      setCompanion({ state: "error", message: err instanceof Error ? err.message : "Live voice failed." });
+      setBubbleVisible(true);
+    }
+  };
+
+  const handleCompanionPttToggle = async () => {
+    try {
+      if (voice?.ptt_active) {
+        await kaiApi.stopPushToTalk();
+      } else {
+        const res = await kaiApi.startPushToTalk();
+        if (res?.permission_required) {
+          const msg = res.error || "Microphone permission is required.";
+          setMicPermissionMsg(msg);
+          setPanelOpen(true);
+        } else {
+          setMicPermissionMsg(null);
+        }
+      }
+    } catch (err) {
+      setCompanion({ state: "error", message: err instanceof Error ? err.message : "Voice capture failed." });
+      setBubbleVisible(true);
     }
   };
 
@@ -741,10 +799,34 @@ export const CompanionApp: React.FC = () => {
             </button>
           </div>
 
+          {/* Mic Permission Prompt Banner */}
+          {micPermissionMsg && (
+            <div className="mx-3 mt-2 p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-[11px] text-rose-100 space-y-1.5">
+              <div>{micPermissionMsg}</div>
+              <div className="flex gap-1.5">
+                <button
+                  onClick={() => {
+                    void openOsPermissionSettings("microphone");
+                    setMicPermissionMsg(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold"
+                >
+                  Open Mic Privacy Settings
+                </button>
+                <button
+                  onClick={() => setMicPermissionMsg(null)}
+                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Input + Real-Time Voice Controls */}
           <div className="p-2.5 border-t border-white/10 bg-black/25 flex items-center gap-1.5">
             <button
-              onClick={() => (voice?.ptt_active ? void kaiApi.stopPushToTalk() : void kaiApi.startPushToTalk())}
+              onClick={() => void handleCompanionPttToggle()}
               title={voice?.ptt_active ? "Stop recording & send" : "Click to speak one command"}
               className={`p-2 rounded-xl border text-[11px] transition ${
                 voice?.ptt_active

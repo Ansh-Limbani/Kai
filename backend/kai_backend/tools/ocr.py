@@ -11,8 +11,12 @@ from pathlib import Path
 from typing import Any
 
 import mss
-import win32gui
-import win32ui
+try:
+    import win32gui
+    import win32ui
+except ImportError:
+    win32gui = None  # type: ignore[assignment]
+    win32ui = None  # type: ignore[assignment]
 from PIL import Image
 
 _OCR_PS_SCRIPT = r"""

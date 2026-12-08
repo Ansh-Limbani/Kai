@@ -1,6 +1,7 @@
 import { getBackendConnection, type BackendConnectionInfo } from "./tauriBridge";
 import type {
   AttachmentItem,
+  AudioHealthStatus,
   BootstrapState,
   ChatMessage,
   ConversationItem,
@@ -236,6 +237,14 @@ export class KaiApiClient {
 
   getVoiceDevices(): Promise<{ index: number; name: string }[]> {
     return this.request("/api/voice/devices");
+  }
+
+  getVoiceHealth(probe = false): Promise<AudioHealthStatus> {
+    return this.request(`/api/voice/health?probe=${probe ? "true" : "false"}`);
+  }
+
+  testMicrophone(): Promise<AudioHealthStatus> {
+    return this.request("/api/voice/test-mic", { method: "POST" });
   }
 
   getVoices(): Promise<{ id: string; label: string; engine: string }[]> {

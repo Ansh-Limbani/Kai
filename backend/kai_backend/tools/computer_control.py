@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import ctypes.wintypes
+import os
 import subprocess
 import time
 import uuid
@@ -10,10 +11,16 @@ from pathlib import Path
 from typing import Any
 
 import mss
-import win32api
-import win32con
-import win32gui
-import win32process
+try:
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+except ImportError:
+    win32api = None  # type: ignore[assignment]
+    win32con = None  # type: ignore[assignment]
+    win32gui = None  # type: ignore[assignment]
+    win32process = None  # type: ignore[assignment]
 from PIL import Image
 
 from ..config import get_app_data_dir
@@ -76,6 +83,8 @@ def _get_process_name(pid: int) -> str:
 
 def list_running_processes() -> list[dict[str, Any]]:
     """Fast zero-subprocess enumeration of all active Windows processes via Toolhelp32."""
+    if os.name != "nt":
+        return []
     TH32CS_SNAPPROCESS = 0x00000002
     procs: list[dict[str, Any]] = []
     try:
@@ -158,6 +167,8 @@ def is_kai_window(title: str, process: str) -> bool:
 
 
 def list_windows(*, include_kai: bool = False, include_cloaked: bool = False) -> list[dict[str, Any]]:
+    if os.name != "nt" or win32gui is None:
+        return []
     windows: list[dict[str, Any]] = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
     fg_hwnd = 0

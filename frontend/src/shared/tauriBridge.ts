@@ -12,6 +12,10 @@ export interface BackendConnectionInfo {
   base_url: string;
   ws_url: string;
   token: string;
+  /** False when the desktop shell could not start or reach the Python backend. */
+  ready?: boolean;
+  error?: string | null;
+  log_path?: string;
 }
 
 export interface MonitorInfo {
@@ -40,9 +44,30 @@ export async function getBackendConnection(): Promise<BackendConnectionInfo> {
   return invoke<BackendConnectionInfo>("get_backend_connection");
 }
 
+export async function getBackendLogTail(lines = 120): Promise<string> {
+  if (!isTauriRuntime()) return "Backend logs are only available in the desktop app.";
+  try {
+    return await invoke<string>("get_backend_log_tail", { lines });
+  } catch (err) {
+    return `Could not read the backend log: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+export async function restartBackend(): Promise<BackendConnectionInfo> {
+  if (!isTauriRuntime()) {
+    return getBackendConnection();
+  }
+  return invoke<BackendConnectionInfo>("restart_backend");
+}
+
 export async function openMainWindow(tab?: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_main_window", { tab: tab ?? null });
+}
+
+export async function openOsPermissionSettings(kind: "microphone" | "sound" | "privacy" = "microphone"): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_os_permission_settings", { kind });
 }
 
 export async function showCompanionWindow(): Promise<void> {

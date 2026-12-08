@@ -6,8 +6,12 @@ import re
 import time
 from typing import Any
 
-import win32con
-import win32gui
+try:
+    import win32con
+    import win32gui
+except ImportError:
+    win32con = None  # type: ignore[assignment]
+    win32gui = None  # type: ignore[assignment]
 
 from ..multilingual import expand_recipient_aliases
 from ..security import SecurityGate

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   AudioLines,
   Bot,
   Brain,
@@ -25,6 +26,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Paperclip,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -49,12 +51,18 @@ import {
 import { playKaiSound } from "../shared/kaiSound";
 import {
   applyCompanionPlacement,
+  getBackendConnection,
+  getBackendLogTail,
   hideCompanionWindow,
+  isTauriRuntime,
   listenTauriEvent,
+  openOsPermissionSettings,
+  restartBackend,
   showCompanionWindow,
 } from "../shared/tauriBridge";
 import type {
   AttachmentItem,
+  AudioHealthStatus,
   ChatMessage,
   CompanionLiveStatus,
   ConfirmationRequest,
@@ -175,6 +183,29 @@ export const MainApp: React.FC = () => {
   const heroReactionTimer = useRef<number | null>(null);
   const heroComboTimer = useRef<number | null>(null);
   const heroOverdriveTimer = useRef<number | null>(null);
+  const [backendIssue, setBackendIssue] = useState<{
+    error: string;
+    logPath: string;
+    log: string;
+  } | null>(null);
+  const [backendRetrying, setBackendRetrying] = useState(false);
+  const bootstrapFailures = useRef(0);
+  const [audioHealth, setAudioHealth] = useState<AudioHealthStatus | null>(null);
+  const [permissionPrompt, setPermissionPrompt] = useState<{
+    kind: string;
+    reason: string;
+    health?: AudioHealthStatus | null;
+  } | null>(null);
+  const [micTesting, setMicTesting] = useState(false);
+  const [micTestLevel, setMicTestLevel] = useState<number | null>(null);
+  const [uiNotice, setUiNotice] = useState<string | null>(null);
+
+  const showUiNotice = (msg: string) => {
+    setUiNotice(msg);
+    window.setTimeout(() => {
+      setUiNotice((cur) => (cur === msg ? null : cur));
+    }, 6500);
+  };
 
   const playWithHero = (reaction: MascotReaction, explicitQuip?: string) => {
     const soundOn = Boolean(settings?.companion.notification_sound ?? true) && !voice?.tts_muted;
@@ -244,6 +275,8 @@ export const MainApp: React.FC = () => {
       try {
         const state = await kaiApi.getState();
         if (!mounted) return;
+        bootstrapFailures.current = 0;
+        setBackendIssue(null);
         setSettings(state.settings);
         setProviderCatalog(state.provider_catalog);
         setConfiguredProviders(state.configured_providers);
@@ -272,7 +305,28 @@ export const MainApp: React.FC = () => {
         }
         const mems = await kaiApi.listMemories();
         if (mounted) setMemories(mems);
-      } catch {
+        void kaiApi
+          .getVoiceHealth(false)
+          .then((h) => {
+            if (mounted) setAudioHealth(h);
+          })
+          .catch(() => {});
+      } catch (err) {
+        bootstrapFailures.current += 1;
+        if (bootstrapFailures.current === 5 && isTauriRuntime()) {
+          void (async () => {
+            const conn = await getBackendConnection().catch(() => null);
+            const details = await getBackendLogTail(80);
+            if (!mounted) return;
+            setBackendIssue({
+              error:
+                conn?.error ||
+                (err instanceof Error ? err.message : "The Python backend is not responding."),
+              logPath: conn?.log_path || "%APPDATA%\\KAI\\backend.log",
+              log: details,
+            });
+          })();
+        }
         window.setTimeout(() => {
           if (mounted) void bootstrap();
         }, 800);
@@ -371,6 +425,17 @@ export const MainApp: React.FC = () => {
       } else if (t === "confirmation_blocked") {
         setSafetyNotice(String(ev.reason || "KAI blocked a critical operation for safety."));
         window.setTimeout(() => setSafetyNotice(null), 9000);
+      } else if (t === "permission_required") {
+        const health = (ev.health as AudioHealthStatus | undefined) ?? null;
+        if (health) setAudioHealth(health);
+        setPermissionPrompt({
+          kind: String(ev.kind || "microphone"),
+          reason: String(ev.reason || "Microphone permission is required to use voice features."),
+          health,
+        });
+      } else if (t === "voice_error") {
+        const msg = String(ev.error || "").trim();
+        if (msg) showUiNotice(msg);
       }
     });
 
@@ -454,27 +519,168 @@ export const MainApp: React.FC = () => {
   const handleSend = async (textOverride?: string) => {
     const txt = (textOverride ?? input).trim();
     if (!txt && attachments.length === 0) return;
-    let cid = activeConvId;
-    if (!cid) {
-      const conv = await kaiApi.createConversation(txt.slice(0, 40) || "New Chat", selectedProjectId);
-      cid = conv.id;
-      setActiveConvId(cid);
+    try {
+      let cid = activeConvId;
+      if (!cid) {
+        const conv = await kaiApi.createConversation(txt.slice(0, 40) || "New Chat", selectedProjectId);
+        cid = conv.id;
+        setActiveConvId(cid);
+      }
+      const atts = [...attachments];
+      if (!textOverride) {
+        setInput("");
+        setAttachments([]);
+      }
+      const shouldSpeak = Boolean(
+        settings?.voice.tts_enabled && !voice?.tts_muted && (settings?.voice.speak_text_replies || voice?.live_voice)
+      );
+      await kaiApi.sendMessage({
+        conversation_id: cid,
+        text: txt || "Please inspect the attached files.",
+        attachments: atts,
+        source: "main",
+        speak_reply: shouldSpeak,
+      });
+    } catch (err) {
+      if (!textOverride) setInput(txt);
+      showUiNotice(err instanceof Error ? err.message : "Could not send message. Check backend connection.");
     }
-    const atts = [...attachments];
-    if (!textOverride) {
-      setInput("");
-      setAttachments([]);
+  };
+
+  const handleToggleLiveVoice = async () => {
+    try {
+      const res = voice?.live_voice ? await kaiApi.stopLiveVoice() : await kaiApi.startLiveVoice();
+      if (res?.permission_required) {
+        if (res.health) setAudioHealth(res.health);
+        setPermissionPrompt({
+          kind: res.kind || "microphone",
+          reason: res.error || "Microphone permission is required for Live Voice.",
+          health: res.health ?? audioHealth,
+        });
+      }
+    } catch (err) {
+      showUiNotice(err instanceof Error ? err.message : "Could not toggle Live Voice.");
     }
-    const shouldSpeak = Boolean(
-      settings?.voice.tts_enabled && !voice?.tts_muted && (settings?.voice.speak_text_replies || voice?.live_voice)
+  };
+
+  const handleToggleWakeListening = async () => {
+    try {
+      const res = voice?.background_listening
+        ? await kaiApi.stopBackgroundListening()
+        : await kaiApi.startBackgroundListening();
+      if (res?.permission_required) {
+        if (res.health) setAudioHealth(res.health);
+        setPermissionPrompt({
+          kind: res.kind || "microphone",
+          reason: res.error || "Microphone permission is required for Hey KAI wake listening.",
+          health: res.health ?? audioHealth,
+        });
+      }
+    } catch (err) {
+      showUiNotice(err instanceof Error ? err.message : "Could not toggle Hey KAI listening.");
+    }
+  };
+
+  const handleTogglePtt = async () => {
+    try {
+      if (voice?.ptt_active) {
+        await kaiApi.stopPushToTalk();
+      } else {
+        const res = await kaiApi.startPushToTalk();
+        if (res?.permission_required) {
+          if (res.health) setAudioHealth(res.health);
+          setPermissionPrompt({
+            kind: res.kind || "microphone",
+            reason: res.error || "Microphone permission is required to record speech.",
+            health: res.health ?? audioHealth,
+          });
+        }
+      }
+    } catch (err) {
+      showUiNotice(err instanceof Error ? err.message : "Could not record voice command.");
+    }
+  };
+
+  const handleRequestMicAccess = async () => {
+    if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      } catch {
+        // WebView2 or OS blocked getUserMedia; open OS privacy settings below
+      }
+    }
+    const fresh = await kaiApi.getVoiceHealth(true).catch(() => null);
+    if (fresh) setAudioHealth(fresh);
+    if (!fresh || fresh.mic_permission === "denied" || !fresh.mic_available) {
+      await openOsPermissionSettings("microphone").catch(() => {});
+    }
+    setPermissionPrompt((cur) =>
+      cur
+        ? {
+            ...cur,
+            reason: fresh?.reason || (fresh?.mic_available ? "Microphone is ready!" : cur.reason),
+            health: fresh ?? cur.health,
+          }
+        : null
     );
-    await kaiApi.sendMessage({
-      conversation_id: cid,
-      text: txt || "Please inspect the attached files.",
-      attachments: atts,
-      source: "main",
-      speak_reply: shouldSpeak,
-    });
+  };
+
+  const handleTestMicrophone = async () => {
+    setMicTesting(true);
+    setMicTestLevel(null);
+    try {
+      const res = await kaiApi.testMicrophone();
+      setAudioHealth(res);
+      if (res.ok) {
+        setMicTestLevel(res.level ?? 0);
+        showUiNotice("Microphone verified and capturing audio.");
+      } else if (res.permission_required || !res.mic_available) {
+        setPermissionPrompt({
+          kind: "microphone",
+          reason: res.reason || res.mic_error || "Microphone check failed.",
+          health: res,
+        });
+      }
+    } catch (err) {
+      showUiNotice(err instanceof Error ? err.message : "Microphone test failed.");
+    } finally {
+      setMicTesting(false);
+    }
+  };
+
+  const handleTestSpeaker = async () => {
+    playKaiSound("spark", true);
+    try {
+      await kaiApi.testSpeak({ text: "Hello! KAI speaker output is working cleanly." });
+    } catch (err) {
+      showUiNotice(err instanceof Error ? err.message : "Speaker test failed.");
+    }
+  };
+
+  const handleBackendRetry = async () => {
+    setBackendRetrying(true);
+    try {
+      const conn = await restartBackend();
+      if (conn.ready === false) {
+        const details = await getBackendLogTail(80);
+        setBackendIssue({
+          error: conn.error || "The backend still did not start.",
+          logPath: conn.log_path || "%APPDATA%\\KAI\\backend.log",
+          log: details,
+        });
+        return;
+      }
+      window.location.reload();
+    } catch (err) {
+      setBackendIssue((cur) =>
+        cur
+          ? { ...cur, error: err instanceof Error ? err.message : String(err) }
+          : cur
+      );
+    } finally {
+      setBackendRetrying(false);
+    }
   };
 
   const isStreaming = streamingMsgIds.length > 0;
@@ -538,6 +744,180 @@ export const MainApp: React.FC = () => {
 
   return (
     <div className="w-full h-full flex bg-[#090B10] text-slate-100 overflow-hidden">
+      {uiNotice && (
+        <div className="fixed bottom-5 right-5 z-[85] max-w-sm rounded-xl border border-amber-400/35 bg-[#151823]/95 backdrop-blur-md px-4 py-3 shadow-2xl flex items-start gap-2.5 text-xs text-amber-100">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="flex-1 leading-relaxed">{uiNotice}</div>
+          <button
+            onClick={() => setUiNotice(null)}
+            className="text-slate-400 hover:text-white shrink-0"
+            title="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {permissionPrompt && (
+        <div className="fixed inset-0 z-[82] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-400/35 bg-[#141620] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0">
+                <Mic className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-white">Microphone &amp; Speaker Permission Check</h2>
+                <p className="mt-1 text-xs text-slate-300 leading-relaxed">{permissionPrompt.reason}</p>
+              </div>
+              <button
+                onClick={() => setPermissionPrompt(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-1">
+                <div className="font-semibold text-slate-200 flex items-center justify-between">
+                  <span>Microphone</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      permissionPrompt.health?.mic_available
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-rose-500/15 text-rose-300"
+                    }`}
+                  >
+                    {permissionPrompt.health?.mic_permission === "denied"
+                      ? "Blocked in OS"
+                      : permissionPrompt.health?.mic_available
+                        ? "Ready"
+                        : "Not Ready"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  {permissionPrompt.health?.mic_default_device ||
+                    permissionPrompt.health?.mic_error ||
+                    "System default input"}
+                </div>
+                {micTestLevel !== null && (
+                  <div className="pt-1">
+                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-all"
+                        style={{ width: `${Math.min(100, Math.max(8, Math.round(micTestLevel * 100)))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-1">
+                <div className="font-semibold text-slate-200 flex items-center justify-between">
+                  <span>Speaker / Output</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      permissionPrompt.health?.speaker_available
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-rose-500/15 text-rose-300"
+                    }`}
+                  >
+                    {permissionPrompt.health?.speaker_available ? "Ready" : "Check Audio"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  {permissionPrompt.health?.speaker_default_device ||
+                    permissionPrompt.health?.speaker_error ||
+                    "System default output"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                onClick={() => void handleRequestMicAccess()}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Mic className="w-3.5 h-3.5" />
+                Allow Mic / Open Privacy Settings
+              </button>
+              <button
+                onClick={() => void handleTestMicrophone()}
+                disabled={micTesting}
+                className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-slate-100 text-xs font-medium disabled:opacity-50"
+              >
+                {micTesting ? "Testing Mic..." : "Test Mic"}
+              </button>
+              <button
+                onClick={() => void handleTestSpeaker()}
+                className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-slate-100 text-xs font-medium flex items-center gap-1.5"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-amber-300" />
+                Test Speaker
+              </button>
+              <button
+                onClick={() => void openOsPermissionSettings("sound")}
+                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs"
+              >
+                Sound Settings
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {backendIssue && (
+        <div className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="w-full max-w-xl rounded-2xl border border-rose-400/30 bg-[#141018] shadow-2xl p-5">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-300 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-white">KAI couldn't start its backend</h2>
+                <p className="mt-1 text-xs text-slate-300">{backendIssue.error}</p>
+                <p className="mt-2 text-[11px] text-slate-500 break-all">
+                  Logs: <span className="text-slate-300">{backendIssue.logPath}</span>
+                </p>
+              </div>
+              <button
+                onClick={() => setBackendIssue(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+                title="Hide this panel; KAI keeps retrying in the background"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="mt-3 max-h-52 overflow-auto rounded-xl bg-black/50 border border-white/10 p-3 text-[10.5px] leading-relaxed text-slate-300 whitespace-pre-wrap">
+              {backendIssue.log || "No log lines yet."}
+            </pre>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => void handleBackendRetry()}
+                disabled={backendRetrying}
+                className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold disabled:opacity-60 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${backendRetrying ? "animate-spin" : ""}`} />
+                {backendRetrying ? "Starting..." : "Restart backend"}
+              </button>
+              <button
+                onClick={() =>
+                  void navigator.clipboard.writeText(
+                    `${backendIssue.error}\n\n${backendIssue.logPath}\n\n${backendIssue.log}`
+                  )
+                }
+                className="px-3 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-slate-200 text-xs font-medium"
+              >
+                Copy diagnostics
+              </button>
+              <span className="text-[11px] text-slate-500">
+                A self-contained install needs no Python; see README troubleshooting.
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Sidebar */}
       {sidebarOpen && (
         <aside className="w-60 lg:w-72 shrink-0 h-full bg-[#11141d] border-r border-white/8 flex flex-col">
@@ -885,9 +1265,7 @@ export const MainApp: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Instant Real-Time Duplex Voice Chat Button */}
             <button
-              onClick={() =>
-                voice?.live_voice ? void kaiApi.stopLiveVoice() : void kaiApi.startLiveVoice()
-              }
+              onClick={() => void handleToggleLiveVoice()}
               title={
                 voice?.live_voice
                   ? "End real-time voice conversation"
@@ -913,11 +1291,7 @@ export const MainApp: React.FC = () => {
 
             {/* Visible Wake-Word Background Mic State */}
             <button
-              onClick={() =>
-                voice?.background_listening
-                  ? void kaiApi.stopBackgroundListening()
-                  : void kaiApi.startBackgroundListening()
-              }
+              onClick={() => void handleToggleWakeListening()}
               title={
                 voice?.background_listening
                   ? "Hey KAI wake word is ON — click to pause"
@@ -1138,6 +1512,27 @@ export const MainApp: React.FC = () => {
                         <span className="rounded-full border border-white/10 bg-black/15 px-2.5 py-1">
                           {settings?.ai.provider || "Cloud AI"} {configuredProviders.length > 0 ? "· connected" : "· add a key in Settings"}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void kaiApi.getVoiceHealth(true).then((h) => {
+                              setAudioHealth(h);
+                              setPermissionPrompt({
+                                kind: "microphone",
+                                reason: h.reason || "Check microphone & speaker permissions below.",
+                                health: h,
+                              });
+                            });
+                          }}
+                          className={`rounded-full border px-2.5 py-1 transition cursor-pointer ${
+                            audioHealth?.needs_attention
+                              ? "border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                              : "border-white/10 bg-black/15 text-slate-300 hover:border-amber-400/40"
+                          }`}
+                          title="Check microphone and speaker permissions"
+                        >
+                          {audioHealth?.needs_attention ? "Audio / Mic Permission Needed" : "Mic & Speaker Check"}
+                        </button>
                         {projects.length > 0 && (
                           <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-amber-200">
                             {projects.length} project{projects.length === 1 ? "" : "s"} attached
@@ -1215,6 +1610,20 @@ export const MainApp: React.FC = () => {
                           Ask naturally. KAI can plan multi-step work, operate Windows, and explain what it is doing in{" "}
                           <span className="font-medium text-amber-200">English, ગુજરાતી, or हिन्दी</span>.
                         </p>
+                        {settings && configuredProviders.length === 0 && settings.ai.provider !== "Ollama" && (
+                          <div className="mt-3 mx-auto max-w-xl rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-left flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-amber-100">
+                              Local desktop commands work now. Add an AI key (Groq / Gemini / OpenAI / Anthropic) or select Ollama for full AI chat.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setView("settings")}
+                              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold shrink-0"
+                            >
+                              Add API Key
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-5 flex items-center gap-3 text-[10px] uppercase tracking-[0.18em] text-slate-500">
@@ -1588,9 +1997,7 @@ export const MainApp: React.FC = () => {
                       <Paperclip className="w-4 h-4" />
                     </button>
                     <button
-                      onClick={() =>
-                        voice?.ptt_active ? void kaiApi.stopPushToTalk() : void kaiApi.startPushToTalk()
-                      }
+                      onClick={() => void handleTogglePtt()}
                       className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
                         voice?.ptt_active
                           ? "bg-amber-500 text-slate-950 font-semibold animate-pulse"
@@ -1602,9 +2009,7 @@ export const MainApp: React.FC = () => {
                       <span>{voice?.ptt_active ? "Stop Rec" : "Speak"}</span>
                     </button>
                     <button
-                      onClick={() =>
-                        voice?.live_voice ? void kaiApi.stopLiveVoice() : void kaiApi.startLiveVoice()
-                      }
+                      onClick={() => void handleToggleLiveVoice()}
                       className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
                         voice?.live_voice
                           ? "bg-emerald-500 text-slate-950 font-semibold animate-pulse"

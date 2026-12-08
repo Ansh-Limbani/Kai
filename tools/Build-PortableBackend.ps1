@@ -1,0 +1,101 @@
+param(
+    [string]$OutDir = '',
+    [switch]$Clean
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$backendSrc = Join-Path $projectRoot 'backend'
+if (-not $OutDir) {
+    $OutDir = Join-Path $projectRoot 'release\backend'
+}
+
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    throw 'uv is required to build a portable Python runtime. Install uv: https://docs.astral.sh/uv/'
+}
+
+Write-Output "Ensuring standalone CPython 3.11 via uv..."
+uv python install 3.11 | Out-Null
+$pythonExe = (uv python find 3.11 | Select-Object -First 1).Trim()
+if (-not $pythonExe -or -not (Test-Path $pythonExe)) {
+    throw "Could not locate uv standalone Python 3.11."
+}
+$pythonRoot = Split-Path -Parent $pythonExe
+Write-Output "Using standalone Python base: $pythonRoot"
+
+if ($Clean -and (Test-Path $OutDir)) {
+    Remove-Item -LiteralPath $OutDir -Recurse -Force
+}
+
+$runtimeDir = Join-Path $OutDir 'runtime'
+if (Test-Path $runtimeDir) {
+    Remove-Item -LiteralPath $runtimeDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
+
+# Copy relocatable standalone CPython (exclude dev-only headers/tests/static libs to keep bundle fast & compact)
+$excludeDirs = @('include', 'libs', '__pycache__', 'test', 'idlelib', 'ensurepip', 'venv')
+Get-ChildItem -LiteralPath $pythonRoot | ForEach-Object {
+    if ($_.PSIsContainer -and ($excludeDirs -contains $_.Name)) {
+        return
+    }
+    $dest = Join-Path $runtimeDir $_.Name
+    Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force
+}
+# Strip Lib/test and Lib/__pycache__ if present inside Lib
+foreach ($trim in @('Lib\test', 'Lib\ensurepip', 'Lib\idlelib', 'Lib\turtledemo')) {
+    $p = Join-Path $runtimeDir $trim
+    if (Test-Path $p) {
+        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$runtimePython = Join-Path $runtimeDir 'python.exe'
+if (-not (Test-Path $runtimePython)) {
+    throw "Portable python.exe missing at $runtimePython"
+}
+$extManaged = Join-Path $runtimeDir 'Lib\EXTERNALLY-MANAGED'
+if (Test-Path $extManaged) {
+    Remove-Item -LiteralPath $extManaged -Force
+}
+
+Write-Output "Installing KAI backend dependencies into portable runtime..."
+uv pip install --link-mode=copy --python $runtimePython --break-system-packages $backendSrc
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to install backend dependencies into $runtimeDir"
+}
+
+# Ensure pywin32 DLLs are side-by-side with python.exe so COM/SAPI5/UIA work on every clean Windows PC
+$pywin32Sys = Join-Path $runtimeDir 'Lib\site-packages\pywin32_system32'
+if (Test-Path $pywin32Sys) {
+    Copy-Item -Path (Join-Path $pywin32Sys '*.dll') -Destination $runtimeDir -Force
+}
+
+# Copy kai_backend source cleanly (overriding editable or stale files, stripping __pycache__)
+$kaiPkgDest = Join-Path $OutDir 'kai_backend'
+if (Test-Path $kaiPkgDest) {
+    Remove-Item -LiteralPath $kaiPkgDest -Recurse -Force
+}
+Copy-Item -Path (Join-Path $backendSrc 'kai_backend') -Destination $kaiPkgDest -Recurse -Force
+Get-ChildItem -Path $OutDir -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+if ($OutDir -like '*src-tauri\resources\backend*') {
+    New-Item -ItemType File -Path (Join-Path $OutDir '.gitkeep') -Force | Out-Null
+}
+
+# Smoke test portable runtime in isolation
+Write-Output "Running self-contained portable backend smoke test..."
+Push-Location $OutDir
+try {
+    $env:PYTHONNOUSERSITE = '1'
+    $env:PYTHONUTF8 = '1'
+    & $runtimePython -c "import sys, fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, win32api, uiautomation, kai_backend.main; print('PORTABLE_OK', sys.executable)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Portable backend import smoke test failed!"
+    }
+}
+finally {
+    Pop-Location
+}
+
+Write-Output "Portable backend ready at: $OutDir"

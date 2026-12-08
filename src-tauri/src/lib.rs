@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::net::TcpListener;
+#[cfg(target_os = "windows")]
 use std::os::windows::io::AsRawHandle;
+#[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,17 +13,22 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, POINT};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::CreateMutexW;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, SetForegroundWindow, ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SW_RESTORE,
     SW_SHOW,
 };
 
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +44,9 @@ pub struct BackendConnectionInfo {
     pub base_url: String,
     pub ws_url: String,
     pub token: String,
+    pub ready: bool,
+    pub error: Option<String>,
+    pub log_path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,9 +78,47 @@ struct AppState {
     token: String,
     child: Mutex<Option<Child>>,
     _job_handle: Mutex<isize>,
+    backend_ready: AtomicBool,
+    backend_error: Mutex<Option<String>>,
+    backend_log: PathBuf,
     hit_state: Arc<Mutex<HitState>>,
     exiting: AtomicBool,
     ptt_pressed: AtomicBool,
+}
+
+fn kai_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("KAI_DATA_DIR") {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("KAI");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("KAI");
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("KAI");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(".config").join("KAI");
+        }
+    }
+    std::env::temp_dir().join("KAI")
 }
 
 fn find_free_port() -> u16 {
@@ -89,12 +137,24 @@ fn generate_token() -> String {
     format!("kai-{:x}-{:x}", pid, nanos)
 }
 
-fn locate_backend_paths() -> Option<(PathBuf, PathBuf)> {
+fn backend_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
+    // Explicit override for unusual install locations / diagnostics.
+    if let Ok(custom) = std::env::var("KAI_BACKEND_DIR") {
+        if !custom.trim().is_empty() {
+            roots.push(PathBuf::from(custom));
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         let mut cur = exe.parent().map(Path::to_path_buf);
-        for _ in 0..5 {
+        for depth in 0..5 {
             if let Some(dir) = cur {
+                // Tauri bundle resources layouts (NSIS, MSIX, macOS .app, Linux deb/AppImage)
+                if depth == 0 {
+                    roots.push(dir.join("resources"));
+                    roots.push(dir.join("..").join("Resources"));
+                    roots.push(dir.join("..").join("lib").join("KAI"));
+                }
                 roots.push(dir.clone());
                 cur = dir.parent().map(Path::to_path_buf);
             }
@@ -112,17 +172,84 @@ fn locate_backend_paths() -> Option<(PathBuf, PathBuf)> {
             roots.push(parent.to_path_buf());
         }
     }
+    roots
+}
 
+#[derive(Debug, Clone)]
+struct BackendLaunch {
+    program: PathBuf,
+    backend_dir: PathBuf,
+    /// True when the program is a Python interpreter that must run `-m kai_backend.main`.
+    python_module: bool,
+}
+
+fn find_backend_in_roots(roots: &[PathBuf]) -> Option<BackendLaunch> {
     for root in roots {
-        let backend_dir = root.join("backend");
-        let venv_python = backend_dir.join(".venv").join("Scripts").join("python.exe");
-        if backend_dir.join("kai_backend").exists() && venv_python.exists() {
-            return Some((venv_python, backend_dir));
+        let backend_dir = if root.file_name().map(|n| n.eq_ignore_ascii_case("backend")).unwrap_or(false) {
+            root.clone()
+        } else {
+            root.join("backend")
+        };
+        if !backend_dir.is_dir() {
+            continue;
+        }
+
+        // Preferred: fully self-contained backend binary shipped with the release.
+        for frozen_name in ["kai-backend.exe", "kai-backend"] {
+            let frozen = backend_dir.join(frozen_name);
+            if frozen.is_file() {
+                return Some(BackendLaunch {
+                    program: frozen,
+                    backend_dir,
+                    python_module: false,
+                });
+            }
+        }
+
+        // Portable embedded CPython shipped next to the backend package.
+        for runtime_dir in ["runtime", "python"] {
+            for rel in [
+                PathBuf::from(runtime_dir).join("python.exe"),
+                PathBuf::from(runtime_dir).join("bin").join("python3"),
+                PathBuf::from(runtime_dir).join("bin").join("python"),
+            ] {
+                let python = backend_dir.join(rel);
+                if python.is_file() {
+                    return Some(BackendLaunch {
+                        program: python,
+                        backend_dir,
+                        python_module: true,
+                    });
+                }
+            }
+        }
+
+        // Development / source checkout layout.
+        if backend_dir.join("kai_backend").is_dir() {
+            for rel in [
+                PathBuf::from(".venv").join("Scripts").join("python.exe"),
+                PathBuf::from(".venv").join("bin").join("python3"),
+                PathBuf::from(".venv").join("bin").join("python"),
+            ] {
+                let venv_python = backend_dir.join(rel);
+                if venv_python.is_file() {
+                    return Some(BackendLaunch {
+                        program: venv_python,
+                        backend_dir,
+                        python_module: true,
+                    });
+                }
+            }
         }
     }
     None
 }
 
+fn locate_backend_launch() -> Option<BackendLaunch> {
+    find_backend_in_roots(&backend_roots())
+}
+
+#[cfg(target_os = "windows")]
 fn assign_kill_on_close_job(child: &Child) -> isize {
     unsafe {
         let job: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -146,42 +273,168 @@ fn assign_kill_on_close_job(child: &Child) -> isize {
     }
 }
 
-fn spawn_python_backend(port: u16, token: &str) -> (Option<Child>, isize) {
-    let Some((python_exe, backend_dir)) = locate_backend_paths() else {
-        return (None, 0);
-    };
-    let current_exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+#[cfg(not(target_os = "windows"))]
+fn assign_kill_on_close_job(_child: &Child) -> isize {
+    0
+}
 
-    let mut cmd = Command::new(python_exe);
-    cmd.current_dir(&backend_dir)
-        .args(["-m", "kai_backend.main", "--host", "127.0.0.1", "--port", &port.to_string()])
-        .env("KAI_API_TOKEN", token)
-        .env("KAI_PORT", port.to_string())
-        .env("KAI_EXECUTABLE_PATH", current_exe)
-        .env("PYTHONUNBUFFERED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-
-    match cmd.spawn() {
-        Ok(child) => {
-            let job = assign_kill_on_close_job(&child);
-            // Wait briefly for socket readiness
-            for _ in 0..40 {
-                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            (Some(child), job)
+#[cfg(target_os = "windows")]
+fn close_job_handle(job: isize) {
+    if job != 0 {
+        unsafe {
+            CloseHandle(job as HANDLE);
         }
-        Err(_) => (None, 0),
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+fn close_job_handle(_job: isize) {}
+
+struct BackendSpawn {
+    child: Option<Child>,
+    job: isize,
+    ready: bool,
+    error: Option<String>,
+}
+
+fn spawn_python_backend(port: u16, token: &str) -> BackendSpawn {
+    let Some(launch) = locate_backend_launch() else {
+        let message = "Backend runtime not found. Expected backend\\runtime\\python.exe, \
+                       backend\\python\\python.exe, backend\\kai-backend.exe, or backend\\.venv\\Scripts\\python.exe."
+            .to_string();
+        shell_log(&format!("backend launch failed: {message}"));
+        return BackendSpawn {
+            child: None,
+            job: 0,
+            ready: false,
+            error: Some(message),
+        };
+    };
+
+    shell_log(&format!(
+        "backend launch: program={} module={} cwd={}",
+        launch.program.display(),
+        launch.python_module,
+        launch.backend_dir.display()
+    ));
+
+    let current_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let port_str = port.to_string();
+    let log_path = kai_data_dir().join("backend.log");
+
+    let mut cmd = Command::new(&launch.program);
+    if launch.python_module {
+        cmd.args(["-m", "kai_backend.main"]);
+    }
+    cmd.args(["--host", "127.0.0.1", "--port", port_str.as_str()])
+        .current_dir(&launch.backend_dir)
+        .env("KAI_API_TOKEN", token)
+        .env("KAI_PORT", &port_str)
+        .env("KAI_EXECUTABLE_PATH", current_exe)
+        .env("PYTHONPATH", &launch.backend_dir)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONNOUSERSITE", "1")
+        .stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    // Keep the backend's own output. Null stdio was hiding startup crashes.
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            file,
+            "\n===== KAI backend start {} =====",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        if let Ok(err_file) = file.try_clone() {
+            cmd.stdout(Stdio::from(file));
+            cmd.stderr(Stdio::from(err_file));
+        }
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let message = format!(
+                "Could not start the backend ({}): {err}. See {}",
+                launch.program.display(),
+                log_path.display()
+            );
+            shell_log(&format!("backend spawn error: {message}"));
+            return BackendSpawn {
+                child: None,
+                job: 0,
+                ready: false,
+                error: Some(message),
+            };
+        }
+    };
+
+    let mut job = assign_kill_on_close_job(&child);
+
+    // First launch of a bundled backend imports FastAPI/UIA and can take a
+    // while on slower machines; 2s was too aggressive and looked like a crash.
+    let mut ready = false;
+    let mut exited = None;
+    for _ in 0..150 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            exited = Some(status);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    if ready {
+        shell_log(&format!("backend ready on port {port}"));
+        return BackendSpawn {
+            child: Some(child),
+            job,
+            ready: true,
+            error: None,
+        };
+    }
+
+    let message = match exited {
+        Some(status) => format!(
+            "Backend exited with {status} before opening port {port}. See {}",
+            log_path.display()
+        ),
+        None => format!(
+            "Backend did not open port {port} within 15 seconds. See {}",
+            log_path.display()
+        ),
+    };
+    shell_log(&format!("backend not ready: {message}"));
+    if exited.is_some() {
+        close_job_handle(job);
+        job = 0;
+    }
+    BackendSpawn {
+        child: if exited.is_some() { None } else { Some(child) },
+        job,
+        ready: false,
+        error: Some(message),
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn get_primary_work_area() -> (i32, i32, i32, i32) {
     #[repr(C)]
     struct Rect {
@@ -200,6 +453,11 @@ fn get_primary_work_area() -> (i32, i32, i32, i32) {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as *mut _, 0);
     }
     (r.left, r.top, r.right, r.bottom)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn get_primary_work_area() -> (i32, i32, i32, i32) {
+    (0, 0, 1440, 900)
 }
 
 fn clamp_to_monitors(app: &AppHandle, target_x: i32, target_y: i32, win_w: i32, win_h: i32) -> CompanionPos {
@@ -252,13 +510,86 @@ fn clamp_to_monitors(app: &AppHandle, target_x: i32, target_y: i32, win_w: i32, 
     }
 }
 
-#[tauri::command]
-fn get_backend_connection(state: tauri::State<'_, AppState>) -> BackendConnectionInfo {
+fn connection_info(state: &AppState) -> BackendConnectionInfo {
     BackendConnectionInfo {
         base_url: format!("http://127.0.0.1:{}", state.port),
         ws_url: format!("ws://127.0.0.1:{}/ws/events", state.port),
         token: state.token.clone(),
+        ready: state.backend_ready.load(Ordering::SeqCst),
+        error: state.backend_error.lock().ok().and_then(|e| e.clone()),
+        log_path: state.backend_log.to_string_lossy().to_string(),
     }
+}
+
+#[tauri::command]
+fn get_backend_connection(state: tauri::State<'_, AppState>) -> BackendConnectionInfo {
+    connection_info(&state)
+}
+
+fn tail_of(path: &Path, limit: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(256 * 1024);
+    if start > 0 {
+        let _ = file.seek(SeekFrom::Start(start));
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    let mut text = String::from_utf8_lossy(&bytes).to_string();
+    if start > 0 {
+        if let Some(idx) = text.find('\n') {
+            text = text[idx + 1..].to_string();
+        }
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(limit);
+    lines[start..].join("\n")
+}
+
+#[tauri::command]
+fn get_backend_log_tail(lines: Option<usize>, state: tauri::State<'_, AppState>) -> String {
+    let limit = lines.unwrap_or(120).clamp(1, 500);
+    let dir = state
+        .backend_log
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(kai_data_dir);
+    let backend = tail_of(&state.backend_log, limit);
+    let shell = tail_of(&dir.join("shell.log"), limit);
+    format!(
+        "===== backend.log =====\n{}\n\n===== shell.log =====\n{}",
+        if backend.is_empty() { "(empty or missing)" } else { backend.as_str() },
+        if shell.is_empty() { "(empty or missing)" } else { shell.as_str() }
+    )
+}
+
+/// User-triggered recovery from the startup error panel.
+#[tauri::command]
+fn restart_backend(state: tauri::State<'_, AppState>) -> BackendConnectionInfo {
+    shell_log("manual backend restart requested");
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    let outcome = spawn_python_backend(state.port, &state.token);
+    state.backend_ready.store(outcome.ready, Ordering::SeqCst);
+    if let Ok(mut err) = state.backend_error.lock() {
+        *err = outcome.error;
+    }
+    if let Ok(mut guard) = state.child.lock() {
+        *guard = outcome.child;
+    }
+    if let Ok(mut job) = state._job_handle.lock() {
+        *job = outcome.job;
+    }
+    connection_info(&state)
 }
 
 #[tauri::command]
@@ -426,6 +757,22 @@ fn post_backend_no_body(port: u16, token: &str, path: &str) {
     let _ = stream.write_all(req.as_bytes());
 }
 
+#[cfg(target_os = "windows")]
+fn cursor_screen_pos(_win: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut pt);
+    }
+    Some((pt.x, pt.y))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cursor_screen_pos(win: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    win.cursor_position()
+        .ok()
+        .map(|p| (p.x.round() as i32, p.y.round() as i32))
+}
+
 fn start_click_through_loop(app: AppHandle, hit_state: Arc<Mutex<HitState>>) {
     std::thread::spawn(move || {
         let mut last_ignore: Option<bool> = None;
@@ -444,13 +791,11 @@ fn start_click_through_loop(app: AppHandle, hit_state: Arc<Mutex<HitState>>) {
             };
             let should_capture = if force {
                 true
-            } else if let (Ok(pos), Ok(scale)) = (win.outer_position(), win.scale_factor()) {
-                let mut pt = POINT { x: 0, y: 0 };
-                unsafe {
-                    GetCursorPos(&mut pt);
-                }
-                let lx = ((pt.x - pos.x) as f64) / scale;
-                let ly = ((pt.y - pos.y) as f64) / scale;
+            } else if let (Ok(pos), Ok(scale), Some((cx, cy))) =
+                (win.outer_position(), win.scale_factor(), cursor_screen_pos(&win))
+            {
+                let lx = ((cx - pos.x) as f64) / scale;
+                let ly = ((cy - pos.y) as f64) / scale;
                 rects.iter().any(|r| {
                     lx >= r.x - 4.0 && lx <= r.x + r.width + 4.0 && ly >= r.y - 4.0 && ly <= r.y + r.height + 4.0
                 })
@@ -469,18 +814,17 @@ fn start_click_through_loop(app: AppHandle, hit_state: Arc<Mutex<HitState>>) {
 }
 
 fn shell_log(msg: &str) {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let dir = PathBuf::from(appdata).join("KAI");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("shell.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::io::Write;
-            let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let _ = writeln!(f, "[{}] {}", ts, msg);
-        }
+    let dir = kai_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("shell.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "[{}] {}", ts, msg);
     }
 }
 
+#[cfg(target_os = "windows")]
 fn ensure_single_instance() -> Option<isize> {
     let name: Vec<u16> = "KAI.WindowsDesktopAssistant.SingleInstance.v1\0".encode_utf16().collect();
     unsafe {
@@ -497,6 +841,12 @@ fn ensure_single_instance() -> Option<isize> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+fn ensure_single_instance() -> Option<isize> {
+    Some(1)
+}
+
+#[cfg(target_os = "windows")]
 fn wake_existing_main_window() {
     let title: Vec<u16> = "KAI — Desktop AI Assistant\0".encode_utf16().collect();
     unsafe {
@@ -506,6 +856,50 @@ fn wake_existing_main_window() {
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
         }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wake_existing_main_window() {}
+
+#[tauri::command]
+fn open_os_permission_settings(kind: String) -> Result<(), String> {
+    let k = kind.trim().to_ascii_lowercase();
+    #[cfg(target_os = "windows")]
+    {
+        let uri = match k.as_str() {
+            "sound" | "speaker" | "audio" => "ms-settings:sound",
+            "privacy" => "ms-settings:privacy",
+            _ => "ms-settings:privacy-microphone",
+        };
+        Command::new("cmd")
+            .args(["/C", "start", "", uri])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let url = match k.as_str() {
+            "sound" | "speaker" | "audio" => "x-apple.systempreferences:com.apple.Sound-Settings.extension",
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        };
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let _ = k;
+        for tool in ["pavucontrol", "gnome-control-center", "systemsettings"] {
+            if Command::new(tool).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        return Err("Open your desktop Sound/Privacy settings to manage microphone access.".to_string());
     }
 }
 
@@ -524,8 +918,12 @@ pub fn run() {
     let port = find_free_port();
     let token = generate_token();
     shell_log(&format!("starting primary instance background={} port={}", background_mode, port));
-    let (child, job_handle) = spawn_python_backend(port, &token);
-    shell_log(&format!("backend spawned={}", child.is_some()));
+    let outcome = spawn_python_backend(port, &token);
+    shell_log(&format!(
+        "backend spawned={} ready={}",
+        outcome.child.is_some(),
+        outcome.ready
+    ));
 
     let hit_state = Arc::new(Mutex::new(HitState {
         rects: Vec::new(),
@@ -536,8 +934,11 @@ pub fn run() {
     let state = AppState {
         port,
         token,
-        child: Mutex::new(child),
-        _job_handle: Mutex::new(job_handle),
+        child: Mutex::new(outcome.child),
+        _job_handle: Mutex::new(outcome.job),
+        backend_ready: AtomicBool::new(outcome.ready),
+        backend_error: Mutex::new(outcome.error),
+        backend_log: kai_data_dir().join("backend.log"),
         hit_state: hit_state.clone(),
         exiting: AtomicBool::new(false),
         ptt_pressed: AtomicBool::new(false),
@@ -548,7 +949,10 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_backend_connection,
+            get_backend_log_tail,
+            restart_backend,
             open_main_window,
+            open_os_permission_settings,
             show_companion_window,
             hide_companion_window,
             set_companion_hit_rects,
@@ -709,4 +1113,76 @@ pub fn run() {
             };
         }
     });
+}
+
+#[cfg(test)]
+mod backend_layout_tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kai-layout-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn finds_portable_runtime_without_source_tree() {
+        let root = temp_root("runtime");
+        let backend = root.join("backend");
+        let python = backend.join("runtime").join("python.exe");
+        touch(&python);
+
+        let found = find_backend_in_roots(&[root]).expect("portable runtime should be found");
+        assert_eq!(found.program, python);
+        assert!(found.python_module);
+        assert_eq!(found.backend_dir, backend);
+    }
+
+    #[test]
+    fn prefers_frozen_backend_exe() {
+        let root = temp_root("frozen");
+        let backend = root.join("backend");
+        let frozen = backend.join("kai-backend.exe");
+        touch(&frozen);
+        touch(&backend.join("runtime").join("python.exe"));
+
+        let found = find_backend_in_roots(&[root]).unwrap();
+        assert_eq!(found.program, frozen);
+        assert!(!found.python_module);
+    }
+
+    #[test]
+    fn accepts_root_that_is_already_a_backend_dir() {
+        let parent = temp_root("backend-dir");
+        let backend = parent.join("backend");
+        let python = backend.join("runtime").join("python.exe");
+        touch(&python);
+        touch(&backend.join("kai_backend").join("__init__.py"));
+
+        let found = find_backend_in_roots(&[backend.clone()]).unwrap();
+        assert_eq!(found.backend_dir, backend);
+    }
+
+    #[test]
+    fn dev_venv_requires_source_tree() {
+        let root = temp_root("venv");
+        let backend = root.join("backend");
+        touch(&backend.join(".venv").join("Scripts").join("python.exe"));
+
+        assert!(find_backend_in_roots(&[root.clone()]).is_none());
+        touch(&backend.join("kai_backend").join("__init__.py"));
+        assert!(find_backend_in_roots(&[root]).is_some());
+    }
+
+    #[test]
+    fn warns_when_nothing_exists() {
+        let root = temp_root("empty");
+        assert!(find_backend_in_roots(&[root]).is_none());
+    }
 }

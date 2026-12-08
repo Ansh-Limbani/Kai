@@ -4,17 +4,23 @@
   <a href="https://github.com/Ansh-Limbani/Kai/releases/latest"><img src="https://img.shields.io/github/v/release/Ansh-Limbani/Kai?style=flat-square&color=f59e0b" alt="Latest Release" /></a>
   <a href="https://github.com/Ansh-Limbani/Kai/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ansh-Limbani/Kai/ci.yml?style=flat-square" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-22d3ee?style=flat-square" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-22d3ee?style=flat-square" alt="Windows, macOS, and Linux Desktop" />
   <img src="https://img.shields.io/badge/Voice%20%26%20NLU-EN%20%7C%20%E0%AA%97%E0%AB%81%E0%AA%9C%E0%AA%B0%E0%AA%BE%E0%AA%A4%E0%AB%80%20%7C%20%E0%A4%B9%E0%A4%BF%E0%A4%A8%E0%A5%8D%E0%A4%A6%E0%A5%80-f59e0b?style=flat-square" alt="English, Gujarati, and Hindi" />
 </p>
 
-KAI is an open-source Windows desktop AI companion and agent studio built with **Tauri v2**, **React 19**, **FastAPI**, and **`.NET 10`** — combining a full workspace studio, a playable floating flame-spirit companion, native Gujarati/Hindi/English voice understanding & speaking, parallel sub-workers, and safe Windows automation.
+KAI is an open-source desktop AI companion and agent studio built with **Tauri v2**, **React 19**, and **FastAPI** for **Windows, macOS, and Linux** (desktop only — not Android/iOS) — combining a full workspace studio, a playable floating flame-spirit companion, native Gujarati/Hindi/English voice understanding & speaking, parallel sub-workers, and safe desktop automation.
 
 ## Download
 
-For the easiest install, open the [latest GitHub release](https://github.com/Ansh-Limbani/Kai/releases/latest) and download **KAI-Desktop-Windows.zip**. Extract it to a folder and run `kai-desktop.exe`.
+Open the [latest GitHub release](https://github.com/Ansh-Limbani/Kai/releases/latest) and choose your desktop download:
 
-The ZIP is portable. It includes the desktop shell and its Python backend, so you do not need to clone the repository or install Python. Windows WebView2 is required; it is already included with current Windows 10/11 systems.
+- **Windows Installer**: **KAI-Setup-Windows-x64.exe** (recommended one-click installer)
+- **Windows Portable**: **KAI-Desktop-Windows.zip** (extract and run `kai-desktop.exe`)
+- **Microsoft Store / MSIX**: **KAI-Desktop-Windows-x64.msix** (see [docs/MICROSOFT_STORE_PUBLISH.md](docs/MICROSOFT_STORE_PUBLISH.md))
+- **macOS Desktop**: **KAI-Desktop-macOS.dmg**
+- **Linux Desktop**: **KAI-Desktop-Linux-x64.AppImage** or **KAI-Desktop-Linux-x64.deb**
+
+Every package ships with a **fully self-contained Python runtime and backend**, so users do **not** need Python, Node.js, or .NET installed. On first voice use, KAI checks microphone and speaker permissions and prompts to grant or open OS privacy settings if needed.
 
 <table>
   <tr>

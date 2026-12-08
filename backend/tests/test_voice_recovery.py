@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from kai_backend.database import Database
 from kai_backend.voice.engine import VoiceEngine
 
@@ -51,3 +53,24 @@ def test_capture_supervisor_does_not_start_when_stopped(tmp_path: Path, monkeypa
     ve._running = False
     ve._audio_capture_loop()
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_audio_permissions_block_emits_permission_required(tmp_path: Path, monkeypatch) -> None:
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    events: list[dict] = []
+
+    async def broadcaster(ev: dict) -> None:
+        events.append(ev)
+
+    async def on_command(_text: str, _non_blocking: bool) -> None:
+        await asyncio.sleep(0)
+
+    ve = VoiceEngine(db=db, broadcaster=broadcaster, on_command=on_command)
+    monkeypatch.setattr(VoiceEngine, "_windows_mic_consent", staticmethod(lambda: ("denied", "Microphone blocked in Windows Privacy.")))
+    res = await ve.start_live_voice()
+    assert res["ok"] is False
+    assert res["permission_required"] is True
+    assert res["kind"] == "microphone"
+    assert any(e.get("type") == "permission_required" and e.get("kind") == "microphone" for e in events)
+
