@@ -19,6 +19,26 @@ if sys.platform == "win32":
         ]
 
 
+def get_windows_package_family_name() -> str:
+    """Return the MSIX Package Family Name when running packaged (e.g. Microsoft Store), else ''."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        length = ctypes.c_uint32(0)
+        rc = kernel32.GetCurrentPackageFamilyName(ctypes.byref(length), None)
+        # ERROR_INSUFFICIENT_BUFFER = 122
+        if rc != 122 or length.value <= 1:
+            return ""
+        buf = ctypes.create_unicode_buffer(length.value)
+        rc = kernel32.GetCurrentPackageFamilyName(ctypes.byref(length), buf)
+        if rc == 0:
+            return str(buf.value or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 def get_app_data_dir() -> Path:
     override = os.environ.get("KAI_DATA_DIR")
     if override:

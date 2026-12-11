@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 import numpy as np
 
-from ..config import get_app_data_dir
+from ..config import get_app_data_dir, get_windows_package_family_name
 from ..database import Database
 from ..lexicon import TrilingualLexicon
 from .transcript_repair import repair_transcript
@@ -308,6 +308,16 @@ class VoiceEngine:
 
     def list_input_devices(self) -> list[dict[str, Any]]:
         try:
+            # Refresh PortAudio device table when idle so hot-plugged microphones appear
+            if not self._running and not self._ptt_active:
+                try:
+                    term = getattr(sd, "_terminate", None)
+                    init = getattr(sd, "_initialize", None)
+                    if callable(term) and callable(init):
+                        term()
+                        init()
+                except Exception:
+                    pass
             devices = sd.query_devices()
             result = []
             for idx, dev in enumerate(devices):
@@ -379,12 +389,23 @@ class VoiceEngine:
 
     @staticmethod
     def _windows_mic_consent() -> tuple[str, str | None]:
-        """Inspect Windows CapabilityAccessManager microphone permission for desktop apps."""
+        """Inspect Windows CapabilityAccessManager microphone permission (packaged MSIX or desktop)."""
         if sys.platform != "win32":
             return "unknown", None
         try:
             import winreg
 
+            pfn = get_windows_package_family_name()
+            app_scope_subkey = (
+                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\{pfn}"
+                if pfn
+                else r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"
+            )
+            app_scope_msg = (
+                "Microphone access is turned off for KAI Desktop in Windows Privacy settings."
+                if pfn
+                else "Windows desktop apps are blocked from accessing your microphone."
+            )
             checks = [
                 (
                     winreg.HKEY_LOCAL_MACHINE,
@@ -398,8 +419,8 @@ class VoiceEngine:
                 ),
                 (
                     winreg.HKEY_CURRENT_USER,
-                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
-                    "Windows desktop apps are blocked from accessing your microphone.",
+                    app_scope_subkey,
+                    app_scope_msg,
                 ),
             ]
             saw_allow = False
@@ -1012,11 +1033,22 @@ class VoiceEngine:
         if not text:
             return
         # Ignore common Whisper silence/filler hallucinations on short bursts
-        low_clean = text.lower().strip(".!,? ")
+        low_clean = re.sub(r"\s+", " ", text.lower()).strip(".!,? ")
         if low_clean in {
             "you", "thank you", "thanks", "bye", "mbc", "subtitles by",
             "in", "the", "a", "an", "um", "uh", "hmm", "hm", "oh", "ah", "so",
         } and len(audio) < self.SAMPLE_RATE * 1.1:
+            return
+        if low_clean in {
+            "thank you for watching",
+            "thanks for watching",
+            "thank you very much",
+            "thanks for listening",
+            "please subscribe",
+            "like and subscribe",
+            "subtitles by the amara org community",
+            "amara org",
+        } and len(audio) < self.SAMPLE_RATE * 2.6:
             return
         if self._is_tts_self_echo(text):
             return
@@ -1214,6 +1246,13 @@ class VoiceEngine:
             return True
         if lang == "hi" and _GUJARATI_RE.search(clean):
             return True
+
+        words = clean.split()
+        if len(words) >= 6:
+            counts = collections.Counter(w.lower() for w in words)
+            top_word, top_count = counts.most_common(1)[0]
+            if len(top_word) <= 3 and (top_count / len(words)) >= 0.55:
+                return True
 
         if isinstance(payload, dict):
             segments = payload.get("segments")

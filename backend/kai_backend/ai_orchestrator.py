@@ -549,7 +549,7 @@ class AiOrchestrator:
         if "openrouter.ai" in url:
             headers["HTTP-Referer"] = "https://kai.desktop"
             headers["X-Title"] = "KAI Desktop"
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": [
                 {
@@ -563,6 +563,8 @@ class AiOrchestrator:
             "temperature": 0.2,
             "stream": False,
         }
+        if "anthropic.com" in url:
+            payload["max_tokens"] = 2048
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code >= 400:
@@ -590,12 +592,14 @@ class AiOrchestrator:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": instruction}],
             "temperature": 0.25,
             "stream": False,
         }
+        if "anthropic.com" in url:
+            payload["max_tokens"] = 2048
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code >= 400:
@@ -791,19 +795,25 @@ class AiOrchestrator:
                 }
             )
             if speak_reply and not streamed_speech and self.tts_callback and final_text.strip():
-                voice_cfg = self.db.get_settings().voice
-                user_lang = normalize_multilingual_command(text)["language"]
-                if getattr(voice_cfg, "summarize_long_speech", True):
-                    spoken = await self._summarize_for_speech(
-                        user_text=text,
-                        reply_text=final_text,
-                        user_lang=user_lang,
-                        tool_records=tool_records,
-                    )
-                else:
-                    spoken = self._speech_friendly_text(final_text)
-                if spoken:
-                    await self._invoke_tts_callback(spoken, lang_hint=user_lang)
+                try:
+                    voice_cfg = self.db.get_settings().voice
+                    user_lang = normalize_multilingual_command(text)["language"]
+                    if getattr(voice_cfg, "summarize_long_speech", True):
+                        spoken = await self._summarize_for_speech(
+                            user_text=text,
+                            reply_text=final_text,
+                            user_lang=user_lang,
+                            tool_records=tool_records,
+                        )
+                    else:
+                        spoken = self._speech_friendly_text(final_text)
+                    if spoken:
+                        await self._invoke_tts_callback(spoken, lang_hint=user_lang)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # Speech synthesis/summarization must never overwrite a completed reply
+                    pass
             return saved or assistant_msg
         except asyncio.CancelledError:
             cancelled_text = "Request cancelled."
@@ -2163,7 +2173,7 @@ class AiOrchestrator:
         url, model, api_key = self._resolve_provider_endpoint(settings)
         url, model, api_key, _ = self._prefer_fluent_indic_endpoint(settings, user_lang, url, model, api_key)
         if settings.ai.flash_mode and httpx.AsyncClient is _ORIG_HTTPX_CLIENT:
-            flash = resolve_flash_endpoint(self.db, settings, (url, model, api_key))
+            flash = resolve_flash_endpoint(self.db, settings, lambda _s: (url, model, api_key))
             if flash:
                 url, model, api_key, _ = flash
 

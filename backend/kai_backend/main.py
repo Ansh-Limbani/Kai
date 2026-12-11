@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .ai_orchestrator import AiOrchestrator
-from .config import PROVIDER_CATALOG, KaiFullSettings, get_app_data_dir
+from .config import PROVIDER_CATALOG, KaiFullSettings, get_app_data_dir, get_windows_package_family_name
 from .database import Database
 from .memory import MemoryManager
 from .security import SecurityGate
@@ -168,16 +168,21 @@ class VoiceTestSpeakRequest(BaseModel):
 def _sync_windows_startup(enabled: bool) -> None:
     if sys.platform != "win32":
         return
-    exe_path = os.environ.get("KAI_EXECUTABLE_PATH")
-    if not exe_path or not Path(exe_path).exists():
-        return
+    pfn = get_windows_package_family_name()
+    if pfn:
+        startup_cmd = f'explorer.exe shell:AppsFolder\\{pfn}!KAIDesktop'
+    else:
+        exe_path = os.environ.get("KAI_EXECUTABLE_PATH")
+        if not exe_path or not Path(exe_path).exists():
+            return
+        startup_cmd = f'"{exe_path}" --background'
     try:
         import winreg
 
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS) as key:
             if enabled:
-                winreg.SetValueEx(key, "KAI", 0, winreg.REG_SZ, f'"{exe_path}" --background')
+                winreg.SetValueEx(key, "KAI", 0, winreg.REG_SZ, startup_cmd)
             else:
                 try:
                     winreg.DeleteValue(key, "KAI")
@@ -432,14 +437,16 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
                     json={
                         "model": model,
                         "messages": [{"role": "user", "content": "Say KAI ready in 2 words."}],
-                        "max_tokens": 25,
+                        "max_tokens": 120,
                     },
                 )
                 ms = round((time.perf_counter() - t0) * 1000)
                 if resp.status_code >= 400:
                     return {"ok": False, "latency_ms": ms, "error": f"HTTP {resp.status_code}: {resp.text[:250]}"}
-                content = str(resp.json()["choices"][0]["message"]["content"] or "").strip()
-                return {"ok": True, "latency_ms": ms, "reply": content}
+                choices = resp.json().get("choices") or []
+                msg_obj = (choices[0].get("message") or {}) if choices else {}
+                content = str(msg_obj.get("content") or msg_obj.get("reasoning_content") or "").strip()
+                return {"ok": True, "latency_ms": ms, "reply": content or "Connected"}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

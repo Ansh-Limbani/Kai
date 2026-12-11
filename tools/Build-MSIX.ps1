@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '1.2.0.0',
+    [string]$Version = '1.2.1.0',
     [string]$PackageName = $(if ($env:KAI_MSIX_NAME) { $env:KAI_MSIX_NAME } else { 'Haxiontech.KAIDesktop' }),
     [string]$Publisher = $(if ($env:KAI_MSIX_PUBLISHER) { $env:KAI_MSIX_PUBLISHER } else { 'CN=3FF55681-A415-428E-BE9B-AA6E522633DF' }),
     [string]$PublisherDisplayName = $(if ($env:KAI_MSIX_PUBLISHER_DISPLAY) { $env:KAI_MSIX_PUBLISHER_DISPLAY } else { 'Haxiontech' }),

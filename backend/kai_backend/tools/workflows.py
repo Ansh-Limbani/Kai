@@ -1647,8 +1647,7 @@ async def run_named_workflow(
                     inspect_note = f"\n\nProject context ({resolved.name}): items={insp.get('top_items')}, configs={list((insp.get('key_configs') or {}).keys())}"
         gpt_res = await ask_chatgpt(
             f"{goal}{inspect_note}".strip(),
-            wait_seconds=120,
-            copy_response=True,
+            wait_timeout=120.0,
             security=security,
             task_manager=task_manager,
             conversation_id=conversation_id,

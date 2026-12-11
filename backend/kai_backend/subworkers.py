@@ -173,7 +173,7 @@ def decompose_multi_task_command(raw_text: str) -> list[dict[str, str]]:
 def resolve_flash_endpoint(
     db: Database,
     settings: KaiFullSettings,
-    resolve_primary: Callable[[KaiFullSettings], tuple[str, str, str]],
+    resolve_primary: Callable[[KaiFullSettings], tuple[str, str, str]] | tuple[str, str, str],
     *,
     is_mocked: bool = False,
 ) -> tuple[str, str, str, str]:
@@ -181,7 +181,10 @@ def resolve_flash_endpoint(
     Return (url, model, api_key, provider_name) tuned for Flash Sub-Worker throughput.
     In test runs where httpx.AsyncClient is monkeypatched, strictly preserves primary endpoint.
     """
-    primary_url, primary_model, primary_key = resolve_primary(settings)
+    if isinstance(resolve_primary, tuple):
+        primary_url, primary_model, primary_key = resolve_primary
+    else:
+        primary_url, primary_model, primary_key = resolve_primary(settings)
     primary_prov = settings.ai.provider.strip()
 
     if not getattr(settings.ai, "flash_mode", True) or is_mocked or httpx.AsyncClient is not _ORIG_HTTPX_CLIENT:

@@ -1744,8 +1744,7 @@ class ToolExecutor:
             async def _ask_gpt_for_train(prompt_txt: str) -> dict[str, Any]:
                 return await ask_chatgpt(
                     prompt_txt,
-                    wait_seconds=120,
-                    copy_response=True,
+                    wait_timeout=120.0,
                     security=self.security,
                     task_manager=self.tasks,
                     conversation_id=conversation_id,

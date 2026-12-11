@@ -3631,3 +3631,115 @@ async def test_gujarati_audit_regressions_and_boundary_cases(
     mems_after_second = [m for m in orch.memory.search(query="", project_id=None) if m["key"] == expected_key]
     assert len(mems_after_second) == 1
 
+
+@pytest.mark.asyncio
+async def test_summarize_for_speech_with_flash_mode_and_tts_failure_preserves_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kai_backend.subworkers import resolve_flash_endpoint
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    mem = MemoryManager(db)
+    events: list[dict] = []
+
+    async def cap(ev: dict) -> None:
+        events.append(ev)
+
+    tasks = TaskManager(db, cap)
+    sec = SecurityGate(db, cap)
+    db.set_api_key("NVIDIA", "nvapi-test-key")
+    db.set_api_key("Groq", "gsk-test-key")
+    s = db.get_settings()
+    s.ai.provider = "NVIDIA"
+    s.ai.model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    s.ai.flash_mode = True
+    s.voice.summarize_long_speech = True
+    s.voice.tts_enabled = True
+    s.voice.tts_muted = False
+    db.save_settings(s)
+
+    # Tuple input to resolve_flash_endpoint must not crash with "'tuple' object is not callable"
+    url, model, key, prov = resolve_flash_endpoint(db, s, ("https://integrate.api.nvidia.com/v1/chat/completions", "m", "k"))
+    assert prov == "Groq" and "groq.com" in url
+
+    spoken_texts: list[str] = []
+
+    async def ok_tts(text: str, lang_hint: str = "") -> None:
+        spoken_texts.append(text)
+
+    orch = AiOrchestrator(db=db, memory=mem, tasks=tasks, security=sec, broadcaster=cap, tts_callback=ok_tts)
+
+    # Patch _ORIG_HTTPX_CLIENT check? Keep real class ref so _summarize_for_speech exercises resolve_flash_endpoint,
+    # and stub _run_agent_turn to simulate a completed tool turn whose reply triggers _summarize_for_speech.
+    async def fake_turn(**_kwargs):
+        return (
+            "Opened Brave, checked CPU usage, and summarized the project README with multiple bullet points:\n- Item 1\n- Item 2",
+            [{"id": "t1", "name": "launch_application", "arguments": {"target": "Brave"}, "result": {"ok": True}}],
+            False,
+        )
+
+    monkeypatch.setattr(orch, "_run_agent_turn", fake_turn)
+    # Force network call inside _summarize_for_speech to fall back cleanly without external network
+    class _FailAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr("kai_backend.ai_orchestrator.httpx.AsyncClient", _FailAsyncClient)
+
+    conv = db.create_conversation("Speech Summary Regression")
+    msg = await orch.handle_user_message(conversation_id=conv["id"], text="open brave and check cpu", source="voice", speak_reply=True)
+    assert "Opened Brave" in msg["content"]
+    assert "'tuple' object is not callable" not in msg["content"]
+    assert spoken_texts
+
+    # Even if tts_callback itself raises, the completed assistant reply must NEVER be overwritten
+    async def broken_tts(_text: str, lang_hint: str = "") -> None:
+        raise RuntimeError("audio device vanished")
+
+    orch.tts_callback = broken_tts
+    msg2 = await orch.handle_user_message(conversation_id=conv["id"], text="open brave and check cpu", source="voice", speak_reply=True)
+    assert "Opened Brave" in msg2["content"]
+    assert "audio device vanished" not in msg2["content"]
+
+
+@pytest.mark.asyncio
+async def test_train_kai_chatgpt_and_comtypes_readonly_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import kai_backend
+    from kai_backend.tools.registry import ToolExecutor
+
+    db = Database(db_path=tmp_path / "kai.db", data_dir=tmp_path)
+    mem = MemoryManager(db)
+    tasks = TaskManager(db, lambda _e: asyncio.sleep(0))
+    sec = SecurityGate(db, lambda _e: asyncio.sleep(0))
+    tools = ToolExecutor(db=db, memory=mem, tasks=tasks, security=sec)
+
+    called_kwargs: list[dict] = []
+
+    async def fake_ask_chatgpt(prompt: str, **kwargs):
+        called_kwargs.append({"prompt": prompt, **kwargs})
+        return {
+            "ok": True,
+            "response": '[{"language": "gu", "utterance": "નોટપેડ ખોલો", "normalized_intent": "open Notepad", "tool_name": "launch_application", "arguments": {"target": "Notepad"}, "assistant_reply": "નોટપેડ ખોલી દીધું છે."}]',
+            "message": "ok",
+        }
+
+    monkeypatch.setattr("kai_backend.tools.registry.ask_chatgpt", fake_ask_chatgpt)
+    res = await tools.execute("train_kai_from_ai", {"source": "chatgpt_desktop", "count": 1})
+    assert res["ok"] is True
+    assert called_kwargs and "wait_timeout" in called_kwargs[0]
+    assert "wait_seconds" not in called_kwargs[0]
+
+    # Verify _configure_windows_com_paths sets writable comtypes cache and disables CWD log
+    monkeypatch.setenv("KAI_DATA_DIR", str(tmp_path))
+    kai_backend._configure_windows_com_paths()
+    assert (tmp_path / "comtypes_cache").is_dir()
+
+
+

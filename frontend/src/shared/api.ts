@@ -20,7 +20,7 @@ export class KaiApiClient {
   private reconnectTimer: number | null = null;
 
   async ensureConnection(): Promise<BackendConnectionInfo> {
-    if (!this.conn) {
+    if (!this.conn || this.conn.ready === false) {
       this.conn = await getBackendConnection();
     }
     return this.conn;

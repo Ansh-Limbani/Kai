@@ -106,8 +106,14 @@ if (Test-Path $kaiPkgDest) {
 Copy-Item -Path (Join-Path $backendSrc 'kai_backend') -Destination $kaiPkgDest -Recurse -Force
 Get-ChildItem -Path $OutDir -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if ($OutDir -like '*src-tauri\resources\backend*') {
-    New-Item -ItemType File -Path (Join-Path $OutDir '.gitkeep') -Force | Out-Null
+    $gitkeep = Join-Path $OutDir '.gitkeep'
+    if (-not (Test-Path $gitkeep)) {
+        New-Item -ItemType File -Path $gitkeep -Force | Out-Null
+    }
 }
+
+# Pre-generate comtypes UIAutomation wrappers inside portable site-packages so read-only MSIX/Program Files installs never write there
+Invoke-Native $runtimePython -B -c "import comtypes.client; comtypes.client.GetModule('UIAutomationCore.dll')" | Out-Null
 
 # Smoke test portable runtime in isolation
 Write-Output "Running self-contained portable backend smoke test..."
@@ -115,7 +121,8 @@ Push-Location $OutDir
 try {
     $env:PYTHONNOUSERSITE = '1'
     $env:PYTHONUTF8 = '1'
-    Invoke-Native $runtimePython -c "import sys, fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, win32api, uiautomation, kai_backend.main; print('PORTABLE_OK', sys.executable)"
+    $env:PYTHONDONTWRITEBYTECODE = '1'
+    Invoke-Native $runtimePython -B -c "import sys, fastapi, uvicorn, sounddevice, edge_tts, pyttsx3, speech_recognition, vosk, PIL, mss, win32api, uiautomation, kai_backend.main; print('PORTABLE_OK', sys.executable)"
 }
 finally {
     Pop-Location
