@@ -1,5 +1,18 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ink-950: #07080b;
+  --color-ink-900: #0a0c10;
+  --color-ink-850: #0e1016;
+  --color-ink-800: #12151c;
+  --color-ink-700: #1a1e27;
+  --color-ember-300: #ffc46b;
+  --color-ember-400: #f59e0b;
+  --color-ember-500: #d97706;
+  --font-sans: "Inter", "Noto Sans Gujarati", "Noto Sans Devanagari", "Segoe UI", system-ui, -apple-system,
+    sans-serif;
+}
+
 @layer base {
   html {
     color-scheme: dark;
@@ -11,18 +24,18 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    font-family: "Inter", "Noto Sans Gujarati", "Noto Sans Devanagari", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
 
   ::selection {
-    background: rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.32);
     color: #fff;
   }
 
   :where(button, a, [role="button"], summary, input, select, textarea):focus-visible {
-    outline: 2px solid rgba(251, 191, 36, 0.7);
+    outline: 2px solid rgba(251, 191, 36, 0.65);
     outline-offset: 2px;
   }
 
@@ -33,17 +46,15 @@
   }
 
   body.main-mode {
-    background-color: #090b10;
-    background-image:
-      radial-gradient(1100px 560px at 8% -12%, rgba(245, 158, 11, 0.07), transparent 60%),
-      radial-gradient(900px 520px at 100% -8%, rgba(34, 211, 238, 0.045), transparent 58%);
+    background-color: var(--color-ink-950);
+    background-image: radial-gradient(1000px 520px at 50% -18%, rgba(245, 158, 11, 0.055), transparent 62%);
     background-attachment: fixed;
-    color: #f8fafc;
+    color: #f1f5f9;
     overflow: hidden;
   }
 }
 
-/* Custom sleek Obsidian & Ember scrollbar */
+/* Sleek Obsidian & Ember scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -54,12 +65,28 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.2);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.45);
+}
+
+/* Reusable surface + label tokens for a consistent product look */
+@utility kai-surface {
+  background-color: color-mix(in oklab, var(--color-ink-850) 92%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 1.125rem;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+@utility kai-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #64748b;
 }
 
 @keyframes kaiFadeUp {

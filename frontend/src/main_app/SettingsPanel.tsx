@@ -145,7 +145,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     <div className="p-6 max-w-4xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">KAI Settings & Personalization</h2>
+          <h2 className="text-base font-semibold tracking-tight text-white">KAI Settings & Personalization</h2>
           <p className="text-xs text-slate-400">Changes apply live to both the main window and floating desktop companion.</p>
         </div>
         <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/10">
@@ -154,7 +154,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               key={t.id}
               onClick={() => setTab(t.id)}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                tab === t.id ? "bg-amber-400 text-slate-950 font-semibold shadow-[0_2px_8px_rgba(245,158,11,0.3)]" : "text-slate-300 hover:bg-white/5"
+                tab === t.id ? "bg-white text-slate-950 font-semibold shadow-sm" : "text-slate-300 hover:bg-white/5"
               }`}
             >
               {t.icon}
@@ -167,7 +167,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       {tab === "companion" && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {/* Live Mascot Preview Card */}
-          <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-4 flex flex-col items-center justify-between space-y-3">
+          <div className="rounded-2xl bg-ink-850/80 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-4 flex flex-col items-center justify-between space-y-3">
             <div className="text-xs font-medium text-slate-300 self-start">Live Mascot Preview</div>
             <div className="py-4 flex items-center justify-center">
               <KaiMascotCanvas
@@ -197,7 +197,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           {/* Companion Toggles */}
-          <div className="md:col-span-2 rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
+          <div className="md:col-span-2 rounded-2xl bg-ink-850/80 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
                 { key: "enabled", label: "Enable Desktop Companion" },
@@ -295,7 +295,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "voice" && (
-        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-5 text-xs">
+        <div className="rounded-2xl bg-ink-850/80 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-5 text-xs">
           <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -747,7 +747,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "ai" && (
-        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
+        <div className="rounded-2xl bg-ink-850/80 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-slate-300 mb-1">AI Provider</label>
@@ -970,7 +970,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "permissions" && (
-        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-3 text-xs">
+        <div className="rounded-2xl bg-ink-850/80 border border-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-slate-400">
               Control which Windows capabilities KAI can invoke. Catastrophic OS commands remain blocked, and confirmations can be enabled or bypassed.

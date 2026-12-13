@@ -706,9 +706,9 @@ export const MainApp: React.FC = () => {
     : [];
 
   return (
-    <div className="w-full h-full flex bg-[#090B10] text-slate-100 overflow-hidden">
+    <div className="w-full h-full flex bg-ink-950 text-slate-100 overflow-hidden">
       {uiNotice && (
-        <div className="fixed bottom-5 right-5 z-[85] max-w-sm rounded-xl border border-amber-400/35 bg-[#151823]/95 backdrop-blur-md px-4 py-3 shadow-2xl flex items-start gap-2.5 text-xs text-amber-100">
+        <div className="fixed bottom-5 right-5 z-[85] max-w-sm rounded-xl border border-white/10 bg-ink-800/95 backdrop-blur-md px-4 py-3 shadow-2xl flex items-start gap-2.5 text-xs text-slate-200">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="flex-1 leading-relaxed">{uiNotice}</div>
           <button
@@ -883,7 +883,7 @@ export const MainApp: React.FC = () => {
       )}
       {/* Sidebar */}
       {sidebarOpen && (
-        <aside className="w-60 lg:w-72 shrink-0 h-full bg-[#11141d] border-r border-white/8 flex flex-col">
+        <aside className="w-60 lg:w-72 shrink-0 h-full bg-ink-900/95 border-r border-white/[0.06] flex flex-col">
           {/* Brand + New Chat */}
           <div className="p-3.5 border-b border-white/8 space-y-3">
             <div className="flex items-center justify-between">
@@ -1109,7 +1109,7 @@ export const MainApp: React.FC = () => {
                 onClick={() => void selectConversation(c.id)}
                 className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer border transition-colors ${
                   c.id === activeConvId && view === "chat"
-                    ? "bg-amber-400/[0.09] text-white border-amber-300/15"
+                    ? "bg-white/[0.07] text-white border-white/[0.08]"
                     : "text-slate-300 border-transparent hover:bg-white/[0.05]"
                 }`}
               >
@@ -1161,7 +1161,7 @@ export const MainApp: React.FC = () => {
       {/* Main Content Area */}
       <main className="flex-1 h-full flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/8 bg-[#090B10]/80 backdrop-blur-xl flex items-center justify-between gap-2 min-w-0">
+        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/[0.06] bg-ink-950/70 backdrop-blur-xl flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {!sidebarOpen && (
               <button
@@ -1474,25 +1474,23 @@ export const MainApp: React.FC = () => {
                     onMouseLeave={() => setHeroPointer(null)}
                     className="py-2 flex flex-col items-center text-center space-y-3 kai-animate-in"
                   >
-                    <div className="w-full max-w-2xl rounded-[26px] border border-white/10 bg-[linear-gradient(135deg,rgba(245,158,11,0.10),rgba(17,20,29,0.92)_42%,rgba(34,211,238,0.06))] px-5 py-4 sm:px-7 sm:py-5 shadow-[0_24px_70px_rgba(0,0,0,0.28)]">
+                    <div className="w-full max-w-2xl rounded-[22px] kai-surface px-5 py-4 sm:px-7 sm:py-5 shadow-[0_24px_70px_rgba(0,0,0,0.3)]">
 
                       {/* Mascot stage */}
-                      <div className="relative mt-4 flex flex-col items-center">
-                        <div className="relative rounded-3xl border border-white/10 bg-[#11141d]/92 px-7 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.35)]">
-                          <KaiMascotCanvas
-                            state={companion.state}
-                            size={104}
-                            intensity="normal"
-                            micLevel={micLevel}
-                            reaction={heroReaction}
-                            overdrive={heroOverdrive}
-                            combo={heroCombo}
-                            pointerNorm={heroPointer}
-                            interactive
-                            onInteract={(kind) => playWithHero(kind)}
-                            className="relative z-10"
-                          />
-                        </div>
+                      <div className="relative mt-3 flex items-center justify-center">
+                        <KaiMascotCanvas
+                          state={companion.state}
+                          size={112}
+                          intensity="normal"
+                          micLevel={micLevel}
+                          reaction={heroReaction}
+                          overdrive={heroOverdrive}
+                          combo={heroCombo}
+                          pointerNorm={heroPointer}
+                          interactive
+                          onInteract={(kind) => playWithHero(kind)}
+                          className="relative z-10"
+                        />
                       </div>
 
                       <div className="mt-4 text-center">
@@ -1530,7 +1528,7 @@ export const MainApp: React.FC = () => {
                             <button
                               key={suggestion.title}
                               onClick={() => void handleSend(suggestion.prompt)}
-                              className="group flex min-h-[86px] items-start gap-3 rounded-2xl border border-white/10 bg-[#0e1119]/75 p-3 text-left transition-colors hover:border-white/20 hover:bg-white/[0.05]"
+                              className="group flex min-h-[86px] items-start gap-3 rounded-2xl border border-white/[0.07] bg-ink-850/60 p-3 text-left transition-colors hover:border-white/15 hover:bg-white/[0.05]"
                             >
                               <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition-colors group-hover:border-amber-300/40 group-hover:text-amber-200">
                                 <Icon className="h-4 w-4" />
@@ -1558,7 +1556,7 @@ export const MainApp: React.FC = () => {
                       <div
                         className={`max-w-[85%] space-y-2.5 ${
                           m.role === "user"
-                            ? "rounded-2xl rounded-br-md px-4 py-3 bg-amber-400/[0.14] border border-amber-300/20 text-slate-50 shadow-sm"
+                            ? "rounded-2xl rounded-br-md px-4 py-3 bg-white/[0.07] border border-white/[0.09] text-slate-50 shadow-sm"
                             : "flex-1 min-w-0"
                         }`}
                       >
@@ -1819,7 +1817,7 @@ export const MainApp: React.FC = () => {
                   e.preventDefault();
                   void handleUploadFiles(e.dataTransfer.files);
                 }}
-                className="max-w-3xl mx-auto rounded-2xl bg-[#12141c]/95 border border-white/10 focus-within:border-amber-400/40 focus-within:ring-2 focus-within:ring-amber-400/10 shadow-[0_18px_50px_rgba(0,0,0,0.45)] p-2.5 space-y-2 transition-all"
+                className="max-w-3xl mx-auto rounded-2xl bg-ink-850/95 border border-white/[0.08] focus-within:border-ember-400/35 focus-within:ring-2 focus-within:ring-ember-400/10 shadow-[0_18px_50px_rgba(0,0,0,0.45)] p-2.5 space-y-2 transition-all"
               >
                 {attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2 px-1">

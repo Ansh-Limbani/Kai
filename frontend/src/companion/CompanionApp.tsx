@@ -602,7 +602,7 @@ export const CompanionApp: React.FC = () => {
       {panelOpen && (
         <div
           ref={panelRef}
-          className="pointer-events-auto kai-animate-in mb-2.5 w-[390px] max-h-[385px] flex flex-col rounded-2xl bg-[#16171d]/95 backdrop-blur-xl border border-white/12 shadow-[0_18px_50px_rgba(0,0,0,0.65)] text-slate-100 overflow-hidden"
+          className="pointer-events-auto kai-animate-in mb-2.5 w-[390px] max-h-[385px] flex flex-col rounded-2xl bg-ink-850/95 backdrop-blur-xl border border-white/[0.08] shadow-[0_18px_50px_rgba(0,0,0,0.65)] text-slate-100 overflow-hidden"
         >
           {/* Header */}
           <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/10 bg-white/[0.03]">
