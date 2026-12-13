@@ -201,7 +201,7 @@ def create_app(data_dir: Path | None = None, api_token: str | None = None) -> Fa
 
     latest_companion: dict[str, Any] = {
         "state": "idle",
-        "message": "Hi, I'm KAI! I'm here to help you.",
+        "message": "Ready.",
     }
 
     async def broadcast_with_companion_cache(event: dict[str, Any]) -> None:
