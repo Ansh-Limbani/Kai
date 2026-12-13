@@ -64,6 +64,7 @@ Every package ships with a **fully self-contained Python runtime and backend**, 
 - **Privacy-First Wake Word**: `"Hey KAI"` background microphone listening always starts **OFF** on launch unless you explicitly enable opt-in auto-start (`auto_start_wake_word`), and immediately clears on Stop / Emergency Stop (`Ctrl+Shift+X`).
 - **Remastered Playable Corner Companion**: Keeps the signature warm orange & cream pixel-art flame-spirit (`32×32` high-DPI supersampled canvas) with cursor-tracking eyes, cozy corner idle animations (sipping chai, juggling embers, stretching), **Ember Catch** corner mini-game, **Solar Overdrive**, and procedural Web Audio chimes.
 - **Windows-Native Automation**: Launch/tile/snap apps, inspect Win32/Electron UI + Windows OCR, send verified messages across WhatsApp/Discord/Telegram/Slack/Teams, and bridge prompts to ChatGPT & Antigravity behind confirmation gates.
+- **Refined Workspace UI**: Warm-graphite surfaces, consistent typography and a single ember accent across the main window, settings, memory, tasks and companion - with rounded pixel-art mascot rendering, an SVG app icon, reduced-motion support and plain-language error messages.
 
 ## First run
 
