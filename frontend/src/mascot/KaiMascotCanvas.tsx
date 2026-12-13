@@ -88,16 +88,23 @@ function drawGridCell(
   ctx: CanvasRenderingContext2D,
   gx: number,
   gy: number,
-  color: string,
-  cell: number
+  color: string | CanvasGradient,
+  cell: number,
+  radius = 0
 ) {
   if (gx < 0 || gy < 0 || gx >= 36 || gy >= 36) return;
   const x0 = Math.floor(gx * cell);
   const y0 = Math.floor(gy * cell);
-  const x1 = Math.ceil((gx + 1) * cell);
-  const y1 = Math.ceil((gy + 1) * cell);
+  const w = Math.max(1, Math.ceil((gx + 1) * cell) - x0);
+  const h = Math.max(1, Math.ceil((gy + 1) * cell) - y0);
   ctx.fillStyle = color;
-  ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+  if (radius > 0 && typeof ctx.roundRect === "function") {
+    ctx.beginPath();
+    ctx.roundRect(x0, y0, w, h, Math.min(radius, w / 2, h / 2));
+    ctx.fill();
+  } else {
+    ctx.fillRect(x0, y0, w, h);
+  }
 }
 
 function drawGridPixels(
@@ -212,6 +219,10 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
 
     let rafId = 0;
     let lastDraw = 0;
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const renderFrame = (nowMs: number) => {
       const canvas = canvasRef.current;
@@ -394,6 +405,23 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
 
       const ox = 2;
       const oy = 3;
+      const cellRadius = Math.min(2.4, cell * 0.2);
+
+      // Warm ember gradient (cyan-gold while in overdrive) gives the flat
+      // pixel sprite depth without changing its silhouette or face.
+      const flameGradient = ctx.createLinearGradient(0, oy * cell, 0, (oy + 30) * cell);
+      if (isOverdrive) {
+        flameGradient.addColorStop(0, "#7CF7FF");
+        flameGradient.addColorStop(0.45, "#22D3EE");
+        flameGradient.addColorStop(0.8, "#F59E0B");
+        flameGradient.addColorStop(1, "#EA580C");
+      } else {
+        flameGradient.addColorStop(0, "#FFE05C");
+        flameGradient.addColorStop(0.4, "#FFAE44");
+        flameGradient.addColorStop(0.75, "#FF761C");
+        flameGradient.addColorStop(1, "#D64812");
+      }
+      const flameChars = new Set(["F", "H", "D", "G", "Y"]);
 
       // Draw preserved 32x32 flame-spirit sprite
       for (let y = 0; y < 32; y++) {
@@ -402,7 +430,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
           const ch = row[x];
           if (ch === ".") continue;
           if (st === "sleeping" && y === 24) continue;
-          drawGridCell(ctx, x + ox, y + oy, PALETTE[ch], cell);
+          drawGridCell(ctx, x + ox, y + oy, flameChars.has(ch) ? flameGradient : PALETTE[ch], cell, cellRadius);
         }
       }
 
@@ -693,13 +721,13 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
         lastDraw = nowMs;
         renderFrame(nowMs);
       }
-      if (intensity !== "off") {
+      if (intensity !== "off" && !reduceMotion) {
         rafId = window.requestAnimationFrame(loop);
       }
     };
 
     renderFrame(performance.now());
-    if (intensity !== "off") {
+    if (intensity !== "off" && !reduceMotion) {
       rafId = window.requestAnimationFrame(loop);
     }
     return () => {
@@ -720,6 +748,7 @@ export const KaiMascotCanvas: React.FC<KaiMascotCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
+      role="img"
       onMouseMove={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         localPtrRef.current = {

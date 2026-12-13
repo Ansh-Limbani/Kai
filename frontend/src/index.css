@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -12,6 +16,16 @@
     text-rendering: optimizeLegibility;
   }
 
+  ::selection {
+    background: rgba(245, 158, 11, 0.35);
+    color: #fff;
+  }
+
+  :where(button, a, [role="button"], summary, input, select, textarea):focus-visible {
+    outline: 2px solid rgba(251, 191, 36, 0.7);
+    outline-offset: 2px;
+  }
+
   body.companion-mode {
     background: transparent !important;
     overflow: hidden;
@@ -20,6 +34,10 @@
 
   body.main-mode {
     background-color: #090b10;
+    background-image:
+      radial-gradient(1100px 560px at 8% -12%, rgba(245, 158, 11, 0.07), transparent 60%),
+      radial-gradient(900px 520px at 100% -8%, rgba(34, 211, 238, 0.045), transparent 58%);
+    background-attachment: fixed;
     color: #f8fafc;
     overflow: hidden;
   }
@@ -71,4 +89,11 @@
 
 .kai-float {
   animation: kaiFloat 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kai-animate-in,
+  .kai-float {
+    animation: none !important;
+  }
 }

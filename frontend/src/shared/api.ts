@@ -13,6 +13,36 @@ import type {
   VoiceStatus,
 } from "./types";
 
+/** Turn raw backend error bodies into short, actionable messages. */
+export function friendlyHttpError(status: number, path: string, body: string): string {
+  let detail = (body || "").trim();
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && "detail" in parsed) {
+      const d = (parsed as { detail: unknown }).detail;
+      detail = typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => (x && typeof x === "object" && "msg" in x ? String((x as { msg: unknown }).msg) : String(x))).join("; ") : JSON.stringify(d);
+    }
+  } catch {
+    // keep the raw text when the body is not JSON
+  }
+  if (status === 404) {
+    if (path.startsWith("/api/files")) return "That file is no longer available on disk.";
+    if (path.includes("/messages")) return "That conversation no longer exists. Pick another chat or start a new one.";
+    if (path.startsWith("/api/conversations")) return "That conversation no longer exists.";
+    return detail || "The requested item was not found.";
+  }
+  if (status === 401 || status === 403) {
+    return "KAI is not authorized for that action. Check the backend connection and API key.";
+  }
+  if (status === 422) {
+    return detail || "KAI could not understand that request. Check the values and try again.";
+  }
+  if (status >= 500) {
+    return "The KAI backend hit an internal error. Try again, or restart the backend from Settings.";
+  }
+  return detail || `Request failed (HTTP ${status}).`;
+}
+
 export class KaiApiClient {
   private conn: BackendConnectionInfo | null = null;
   private ws: WebSocket | null = null;
@@ -38,7 +68,7 @@ export class KaiApiClient {
     const resp = await fetch(`${conn.base_url}${path}`, { ...init, headers });
     if (!resp.ok) {
       const txt = await resp.text();
-      throw new Error(txt || `HTTP ${resp.status}`);
+      throw new Error(friendlyHttpError(resp.status, path, txt));
     }
     return resp.json() as Promise<T>;
   }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="kai-flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE05C" />
+      <stop offset="0.45" stop-color="#FFAE44" />
+      <stop offset="0.8" stop-color="#FF761C" />
+      <stop offset="1" stop-color="#D64812" />
+    </linearGradient>
+  </defs>
+  <path
+    d="M32 4c2.5 10 10.5 14 16.5 22C53.5 32 56 37 56 43c0 11-11 17-24 17S8 54 8 43c0-6 2.5-11 7.5-17C21.5 18 29.5 14 32 4z"
+    fill="url(#kai-flame)"
+  />
+  <ellipse cx="24.5" cy="41" rx="3.2" ry="4" fill="#20100C" />
+  <ellipse cx="39.5" cy="41" rx="3.2" ry="4" fill="#20100C" />
+  <circle cx="25.6" cy="39.6" r="1.2" fill="#FFFCF4" />
+  <circle cx="40.6" cy="39.6" r="1.2" fill="#FFFCF4" />
+  <path
+    d="M27 48.5c1.6 1.6 3.4 2.4 5 2.4s3.4-.8 5-2.4"
+    stroke="#913A24"
+    stroke-width="2.4"
+    stroke-linecap="round"
+    fill="none"
+  />
+</svg>
