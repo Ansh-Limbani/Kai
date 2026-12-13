@@ -29,10 +29,10 @@ export const TaskActivityCard: React.FC<{
   const active = ["in_progress", "verifying", "needs_approval", "paused", "blocked"].includes(task.status);
 
   return (
-    <div className="rounded-xl border border-white/10 bg-[#11141d] p-3.5 text-xs space-y-2.5 shadow-sm">
+    <div className="rounded-2xl border border-white/[0.08] bg-[#10131b]/80 p-3.5 text-xs space-y-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">TASK</span>
+          <span className="text-[9.5px] font-bold uppercase tracking-[0.14em] text-amber-400/90">TASK</span>
           <span className="font-semibold text-slate-100 truncate">{task.title}</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

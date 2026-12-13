@@ -924,21 +924,26 @@ export const MainApp: React.FC = () => {
           {/* Brand + New Chat */}
           <div className="p-3.5 border-b border-white/8 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <KaiMascotCanvas state={companion.state} size={32} intensity="subtle" />
-                <div>
-                  <div className="text-sm font-bold tracking-wide text-white flex items-center gap-1.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="shrink-0 rounded-xl bg-gradient-to-br from-amber-400/20 to-orange-500/10 p-1 ring-1 ring-amber-300/20">
+                  <KaiMascotCanvas state={companion.state} size={32} intensity="subtle" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-bold tracking-[0.08em] text-white flex items-center gap-1.5">
                     KAI
-                    <span className="px-1.5 py-0.5 text-[9px] rounded bg-amber-500/20 text-amber-300 font-semibold">
+                    <span className="px-1.5 py-[1px] text-[8.5px] rounded-md bg-amber-400/15 text-amber-300/90 font-semibold tracking-[0.12em] ring-1 ring-amber-400/20">
                       DESKTOP
                     </span>
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate max-w-[140px]">{companion.message}</div>
+                  <div className="text-[10.5px] text-slate-500 truncate max-w-[140px] flex items-center gap-1">
+                    <span className="h-1 w-1 rounded-full bg-emerald-400/80 shrink-0" />
+                    <span className="truncate">{companion.message}</span>
+                  </div>
                 </div>
               </div>
               <button
                 onClick={() => setSidebarOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/8"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-white hover:bg-white/[0.06] transition-colors"
                 title="Collapse sidebar"
               >
                 <PanelLeftClose className="w-4 h-4" />
@@ -947,18 +952,18 @@ export const MainApp: React.FC = () => {
 
             <button
               onClick={() => void handleNewChat(selectedProjectId)}
-              className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition"
+              className="w-full h-9 rounded-xl bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 shadow-[0_6px_18px_rgba(245,158,11,0.22)] transition-all"
             >
               <MessageSquarePlus className="w-4 h-4" /> New Chat
             </button>
 
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search chats..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/50 focus:bg-white/[0.06] transition-colors"
               />
             </div>
           </div>
@@ -1124,17 +1129,25 @@ export const MainApp: React.FC = () => {
 
           {/* Conversation History */}
           <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 px-1.5 pb-1">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500 px-1.5 pb-1">
               Conversations
             </div>
+            {conversations.length === 0 && (
+              <div className="px-2 py-8 text-center text-[11px] text-slate-500 leading-relaxed">
+                <MessageSquarePlus className="w-5 h-5 mx-auto mb-2 text-slate-600" />
+                No chats yet.
+                <br />
+                Start a new conversation.
+              </div>
+            )}
             {conversations.map((c) => (
               <div
                 key={c.id}
                 onClick={() => void selectConversation(c.id)}
-                className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
+                className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer border transition-colors ${
                   c.id === activeConvId && view === "chat"
-                    ? "bg-white/10 text-white border border-white/10"
-                    : "text-slate-300 hover:bg-white/[0.05]"
+                    ? "bg-amber-400/[0.09] text-white border-amber-300/15"
+                    : "text-slate-300 border-transparent hover:bg-white/[0.05]"
                 }`}
               >
                 <div className="min-w-0 flex-1">
@@ -1143,7 +1156,7 @@ export const MainApp: React.FC = () => {
                 </div>
                 <button
                   onClick={(e) => void handleDeleteConversation(c.id, e)}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition"
+                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition"
                   title="Delete chat"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -1153,7 +1166,7 @@ export const MainApp: React.FC = () => {
           </div>
 
           {/* Bottom Nav */}
-          <div className="p-2.5 border-t border-white/8 grid grid-cols-4 gap-1 text-[11px]">
+          <div className="p-2 border-t border-white/8 grid grid-cols-4 gap-1 text-[10px]">
             {[
               { id: "chat" as NavView, label: "Chat", icon: <Sparkles className="w-3.5 h-3.5" /> },
               { id: "memory" as NavView, label: "Memory", icon: <Brain className="w-3.5 h-3.5" /> },
@@ -1163,16 +1176,16 @@ export const MainApp: React.FC = () => {
               <button
                 key={item.id}
                 onClick={() => setView(item.id)}
-                className={`relative py-2 rounded-xl flex flex-col items-center gap-1 transition ${
+                className={`relative h-12 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
                   view === item.id
-                    ? "bg-amber-500/18 text-amber-300 border border-amber-400/25"
-                    : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
+                    ? "bg-amber-400/12 text-amber-300 ring-1 ring-inset ring-amber-300/20"
+                    : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
                 }`}
               >
                 {item.icon}
                 <span>{item.label}</span>
                 {item.id === "tasks" && activeTaskCount > 0 && (
-                  <span className="absolute top-1 right-2 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-bold text-[9px]">
+                  <span className="absolute top-1.5 right-2.5 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-bold text-[9px]">
                     {activeTaskCount}
                   </span>
                 )}
@@ -1185,12 +1198,12 @@ export const MainApp: React.FC = () => {
       {/* Main Content Area */}
       <main className="flex-1 h-full flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/8 bg-[#090B10]/95 flex items-center justify-between gap-2 min-w-0">
+        <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/8 bg-[#090B10]/80 backdrop-blur-xl flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {!sidebarOpen && (
               <button
                 onClick={() => setSidebarOpen(true)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/8 shrink-0"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] shrink-0 transition-colors"
                 title="Open sidebar"
               >
                 <PanelLeftOpen className="w-4 h-4" />
@@ -1198,7 +1211,7 @@ export const MainApp: React.FC = () => {
             )}
 
             <div className="min-w-0 hidden md:block">
-              <div className="text-sm font-semibold text-white truncate max-w-[160px] lg:max-w-[220px]">
+              <div className="text-[13px] font-semibold text-white truncate max-w-[160px] lg:max-w-[220px] tracking-tight">
                 {view === "chat"
                   ? activeConversation?.title || "New Chat"
                   : view === "memory"
@@ -1211,7 +1224,7 @@ export const MainApp: React.FC = () => {
 
             {/* Provider + Model Switcher */}
             {settings && (
-              <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs min-w-0">
+              <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10 hover:border-white/20 text-xs min-w-0 transition-colors">
                 <select
                   value={settings.ai.provider}
                   onChange={(e) => {
@@ -1271,7 +1284,7 @@ export const MainApp: React.FC = () => {
                   ? "End real-time voice conversation"
                   : "Start instant real-time voice conversation (no send button needed)"
               }
-              className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-2 transition ${
+              className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 transition-colors ${
                 voice?.live_voice
                   ? "bg-emerald-500/22 border-emerald-400/50 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.2)]"
                   : "bg-amber-500/12 border-amber-400/30 text-amber-200 hover:bg-amber-500/20"
@@ -1297,7 +1310,7 @@ export const MainApp: React.FC = () => {
                   ? "Hey KAI wake word is ON — click to pause"
                   : "Enable opt-in Hey KAI wake-word listening"
               }
-              className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition ${
+              className={`h-8 px-2 rounded-lg border text-[11.5px] flex items-center gap-1.5 transition-colors ${
                 voice?.background_listening
                   ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
                   : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/8"
@@ -1319,7 +1332,7 @@ export const MainApp: React.FC = () => {
             {voice?.is_speaking && (
               <button
                 onClick={() => void kaiApi.stopSpeaking()}
-                className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/35 text-amber-200 text-xs flex items-center gap-1"
+                className="h-8 px-2.5 rounded-lg bg-amber-500/20 border border-amber-400/35 text-amber-200 text-[11.5px] flex items-center gap-1 transition-colors hover:bg-amber-500/30"
                 title="Interrupt KAI speech"
               >
                 <VolumeX className="w-3.5 h-3.5" /> Stop Voice
@@ -1328,7 +1341,7 @@ export const MainApp: React.FC = () => {
 
             <button
               onClick={() => void kaiApi.toggleMute()}
-              className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-300"
+              className="h-8 w-8 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-300 flex items-center justify-center transition-colors"
               title={voice?.tts_muted ? "Unmute KAI TTS" : "Mute KAI TTS"}
             >
               {voice?.tts_muted ? <VolumeX className="w-3.5 h-3.5 text-slate-400" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -1336,7 +1349,7 @@ export const MainApp: React.FC = () => {
 
             <button
               onClick={() => void toggleCompanionVisible()}
-              className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 ${
+              className={`h-8 px-2.5 rounded-lg border text-[11.5px] flex items-center gap-1.5 transition-colors ${
                 settings?.companion.enabled
                   ? "bg-white/[0.06] border-white/15 text-slate-100"
                   : "bg-white/[0.02] border-white/8 text-slate-400"
@@ -1349,7 +1362,7 @@ export const MainApp: React.FC = () => {
 
             <button
               onClick={() => void kaiApi.emergencyStop()}
-              className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-300 text-xs font-medium flex items-center gap-1.5 shrink-0"
+              className="h-8 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-300 text-[11.5px] font-medium flex items-center gap-1.5 shrink-0 transition-colors"
               title="Emergency Stop — cancels all tasks, AI generation, and audio"
             >
               <OctagonAlert className="w-3.5 h-3.5" />
@@ -1676,12 +1689,12 @@ export const MainApp: React.FC = () => {
                       <div
                         className={`max-w-[85%] space-y-2.5 ${
                           m.role === "user"
-                            ? "rounded-2xl rounded-tr-sm px-4 py-3 bg-amber-500/18 border border-amber-400/25 text-slate-50"
+                            ? "rounded-2xl rounded-br-md px-4 py-3 bg-amber-400/[0.14] border border-amber-300/20 text-slate-50 shadow-sm"
                             : "flex-1 min-w-0"
                         }`}
                       >
-                        <div className="flex items-center gap-2 text-[10.5px] text-slate-400">
-                          <span className="font-semibold text-slate-300">{m.role === "user" ? "You" : "KAI"}</span>
+                        <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.12em] text-slate-500">
+                          <span className="font-semibold text-slate-400">{m.role === "user" ? "You" : "KAI"}</span>
                           {m.source && m.source !== "main" && (
                             <span className="px-1.5 py-0.5 rounded bg-white/8 text-[9.5px] uppercase">{m.source}</span>
                           )}
@@ -1937,7 +1950,7 @@ export const MainApp: React.FC = () => {
                   e.preventDefault();
                   void handleUploadFiles(e.dataTransfer.files);
                 }}
-                className="max-w-3xl mx-auto rounded-2xl bg-[#161821] border border-white/12 focus-within:border-amber-400/55 shadow-xl p-2.5 space-y-2"
+                className="max-w-3xl mx-auto rounded-2xl bg-[#12141c]/95 border border-white/10 focus-within:border-amber-400/40 focus-within:ring-2 focus-within:ring-amber-400/10 shadow-[0_18px_50px_rgba(0,0,0,0.45)] p-2.5 space-y-2 transition-all"
               >
                 {attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2 px-1">
@@ -1974,7 +1987,7 @@ export const MainApp: React.FC = () => {
                   }}
                   rows={2}
                   placeholder="Message KAI, attach files or screenshots, or ask KAI to operate Windows..."
-                  className="w-full resize-none bg-transparent px-2 py-1 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  className="w-full resize-none bg-transparent px-2.5 py-1.5 text-[13.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
 
                 <div className="flex items-center justify-between pt-1">
@@ -1991,14 +2004,14 @@ export const MainApp: React.FC = () => {
                     />
                     <button
                       onClick={() => fileInputRef.current?.click()}
-                      className="p-2 rounded-xl hover:bg-white/8 text-slate-300 transition"
+                      className="h-9 w-9 rounded-xl hover:bg-white/[0.07] text-slate-400 hover:text-slate-200 flex items-center justify-center transition-colors"
                       title="Attach files or images"
                     >
                       <Paperclip className="w-4 h-4" />
                     </button>
                     <button
                       onClick={() => void handleTogglePtt()}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
+                      className={`h-9 px-2.5 rounded-xl text-[11.5px] flex items-center gap-1.5 transition-colors ${
                         voice?.ptt_active
                           ? "bg-amber-500 text-slate-950 font-semibold animate-pulse"
                           : "hover:bg-white/8 text-slate-300"
@@ -2010,7 +2023,7 @@ export const MainApp: React.FC = () => {
                     </button>
                     <button
                       onClick={() => void handleToggleLiveVoice()}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition ${
+                      className={`h-9 px-2.5 rounded-xl text-[11.5px] flex items-center gap-1.5 transition-colors ${
                         voice?.live_voice
                           ? "bg-emerald-500 text-slate-950 font-semibold animate-pulse"
                           : "hover:bg-white/8 text-slate-300"
@@ -2036,7 +2049,7 @@ export const MainApp: React.FC = () => {
                     {isStreaming && activeConvId && (
                       <button
                         onClick={() => void kaiApi.cancelChat(activeConvId)}
-                        className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-medium flex items-center gap-1.5"
+                        className="h-9 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11.5px] font-medium flex items-center gap-1.5 transition-colors"
                         title="Cancel running AI turns in this chat"
                       >
                         <Square className="w-3.5 h-3.5" /> Stop
@@ -2045,7 +2058,7 @@ export const MainApp: React.FC = () => {
                     <button
                       onClick={() => void handleSend()}
                       disabled={!input.trim() && attachments.length === 0}
-                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition"
+                      className="h-9 px-4 rounded-xl bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:from-white/10 disabled:to-white/10 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 font-semibold text-[11.5px] flex items-center gap-1.5 shadow-[0_4px_14px_rgba(245,158,11,0.18)] transition-all"
                       title="Send message or launch another concurrent task"
                     >
                       <Send className="w-3.5 h-3.5" /> Send

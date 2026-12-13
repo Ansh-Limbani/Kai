@@ -194,8 +194,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
-                tab === t.id ? "bg-amber-500 text-slate-950 font-semibold" : "text-slate-300 hover:bg-white/5"
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                tab === t.id ? "bg-amber-400 text-slate-950 font-semibold shadow-[0_2px_8px_rgba(245,158,11,0.3)]" : "text-slate-300 hover:bg-white/5"
               }`}
             >
               {t.icon}
@@ -208,7 +208,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       {tab === "companion" && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {/* Live Mascot Preview Card */}
-          <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 flex flex-col items-center justify-between space-y-3">
+          <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-4 flex flex-col items-center justify-between space-y-3">
             <div className="text-xs font-medium text-slate-300 self-start">Live Mascot Preview</div>
             <div className="py-4 flex items-center justify-center">
               <KaiMascotCanvas
@@ -238,7 +238,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           {/* Companion Toggles */}
-          <div className="md:col-span-2 rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-4 text-xs">
+          <div className="md:col-span-2 rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
                 { key: "enabled", label: "Enable Desktop Companion" },
@@ -255,7 +255,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 return (
                   <label
                     key={item.key}
-                    className="flex items-center justify-between p-2.5 rounded-xl bg-black/25 border border-white/8 cursor-pointer hover:border-white/20"
+                    className="flex items-center justify-between p-2.5 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors hover:border-white/20"
                   >
                     <span className="text-slate-200">{item.label}</span>
                     <input
@@ -336,7 +336,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "voice" && (
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-5 text-xs">
+        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-5 text-xs">
           <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -442,7 +442,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors">
               <span>Auto-Start "Hey KAI" on Launch (Opt-In)</span>
               <input
                 type="checkbox"
@@ -460,7 +460,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors">
               <span>Require "Hey KAI" Wake Word</span>
               <input
                 type="checkbox"
@@ -470,7 +470,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors">
               <span>Speak Responses Aloud (TTS)</span>
               <input
                 type="checkbox"
@@ -482,7 +482,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors">
               <span>Auto-Speak Typed Chat Replies</span>
               <input
                 type="checkbox"
@@ -492,7 +492,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer sm:col-span-2">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors sm:col-span-2">
               <div>
                 <div className="text-slate-100 font-medium">AI-Condensed Short Spoken Summaries</div>
                 <div className="text-[11px] text-slate-400">
@@ -583,7 +583,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </p>
             </div>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer sm:col-span-2">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors sm:col-span-2">
               <div>
                 <div className="text-slate-100 font-medium">Live Partial Transcription</div>
                 <div className="text-[11px] text-slate-400">
@@ -788,7 +788,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "ai" && (
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-4 text-xs">
+        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-slate-300 mb-1">AI Provider</label>
@@ -1161,7 +1161,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       )}
 
       {tab === "permissions" && (
-        <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-3 text-xs">
+        <div className="rounded-2xl bg-[#10131b]/80 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] p-5 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-slate-400">
               Control which Windows capabilities KAI can invoke. Catastrophic OS commands remain blocked, and confirmations can be enabled or bypassed.
@@ -1222,7 +1222,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               return (
                 <label
                   key={item.key}
-                  className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/8 cursor-pointer hover:border-white/20"
+                  className="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-white/[0.08] cursor-pointer hover:border-amber-300/25 transition-colors hover:border-white/20"
                 >
                   <span className="text-slate-200">{item.label}</span>
                   <input
