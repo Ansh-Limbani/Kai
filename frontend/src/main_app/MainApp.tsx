@@ -7,21 +7,17 @@ import {
   Brain,
   Code2,
   Check,
-  Coffee,
   Eye,
   EyeOff,
   FileText,
   FolderOpen,
   FolderPlus,
-  Heart,
   Image as ImageIcon,
-  Laugh,
   Layers,
   MessageSquarePlus,
   MonitorCheck,
   Mic,
   MicOff,
-  Music,
   OctagonAlert,
   PanelLeftClose,
   PanelLeftOpen,
@@ -37,17 +33,10 @@ import {
   VolumeX,
   Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
-import {
-  FUNNY_JOKES_MULTILINGUAL,
-  pickRandomQuip,
-  REACTION_RESPONSES,
-  WITTY_IDLE_QUIPS,
-  type MascotReaction,
-} from "../shared/kaiHumor";
+import { type MascotReaction } from "../shared/kaiHumor";
 import { playKaiSound } from "../shared/kaiSound";
 import {
   applyCompanionPlacement,
@@ -103,29 +92,29 @@ const COMPANION_STATE_META: Record<MascotState, { label: string; tone: string; d
 
 const HOME_SUGGESTIONS = [
   {
-    title: "Get things done across apps",
+    title: "Open and summarize",
     description: "Open Chrome, find the latest AI news, and summarize the top three stories.",
     prompt: "Open Chrome, find the latest AI news, and summarize the top three stories.",
     icon: MonitorCheck,
     tone: "amber",
   },
   {
-    title: "Build something with me",
+    title: "Write a script",
     description: "Write a small Python script, explain it simply, and open it in my editor.",
     prompt: "Write a small Python script that renames files in a folder, explain it simply, and open it in my editor.",
     icon: Code2,
     tone: "cyan",
   },
   {
-    title: "Work in my language",
+    title: "Ask in Gujarati",
     description: "Ask in Gujarati, Hindi, English, or a mix of all three.",
     prompt: "મને આજે કરવાના ત્રણ કામ ગોઠવીને એક સરળ checklist બનાવો.",
     icon: MessageSquarePlus,
     tone: "emerald",
   },
   {
-    title: "Understand my screen",
-    description: "Show KAI what is open and get help fixing the next step.",
+    title: "Inspect my screen",
+    description: "Show KAI what is open and get help with the next step.",
     prompt: "Inspect what is currently visible on my screen and tell me the next three steps to fix it.",
     icon: Eye,
     tone: "orange",
@@ -173,10 +162,9 @@ export const MainApp: React.FC = () => {
   const [micLevel, setMicLevel] = useState(0);
   const [companion, setCompanion] = useState<CompanionLiveStatus>({
     state: "idle",
-    message: "Hi, I'm KAI! I'm here to help you.",
+    message: "Ready.",
   });
   const [heroReaction, setHeroReaction] = useState<MascotReaction>("none");
-  const [heroQuip, setHeroQuip] = useState<string>(() => pickRandomQuip(WITTY_IDLE_QUIPS, 0));
   const [heroPointer, setHeroPointer] = useState<{ x: number; y: number } | null>(null);
   const [heroCombo, setHeroCombo] = useState(0);
   const [heroOverdrive, setHeroOverdrive] = useState(false);
@@ -207,7 +195,7 @@ export const MainApp: React.FC = () => {
     }, 6500);
   };
 
-  const playWithHero = (reaction: MascotReaction, explicitQuip?: string) => {
+  const playWithHero = (reaction: MascotReaction) => {
     const soundOn = Boolean(settings?.companion.notification_sound ?? true) && !voice?.tts_muted;
     let nextCombo = heroCombo;
     if (reaction === "boop" || reaction === "spark") {
@@ -231,10 +219,6 @@ export const MainApp: React.FC = () => {
     if (reaction !== "none") {
       playKaiSound(reaction === "chai" ? "treat" : reaction, soundOn, nextCombo || 1);
     }
-    setHeroQuip(
-      explicitQuip ??
-        (reaction !== "none" ? pickRandomQuip(REACTION_RESPONSES[reaction]) : pickRandomQuip(WITTY_IDLE_QUIPS))
-    );
   };
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -1553,72 +1537,27 @@ export const MainApp: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Interactive Playable Hero Stage */}
+                      {/* Mascot stage */}
                       <div className="relative mt-4 flex flex-col items-center">
-                        <div className={`relative rounded-3xl border ${heroOverdrive ? "border-cyan-400/50 shadow-[0_18px_52px_rgba(34,211,238,0.24)]" : "border-white/10 shadow-[0_18px_48px_rgba(0,0,0,0.55)]"} bg-[#11141d]/92 px-7 py-3 backdrop-blur-md transition-all`}>
-                        <div className={`pointer-events-none absolute inset-0 rounded-3xl ${heroOverdrive ? "bg-[radial-gradient(circle_at_50%_40%,rgba(34,211,238,0.2),rgba(245,158,11,0.12)_55%,transparent_72%)]" : "bg-[radial-gradient(circle_at_50%_40%,rgba(245,158,11,0.16),transparent_65%)]"}`} />
-                        {heroCombo > 1 && (
-                          <span className="absolute top-2.5 right-3 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-[10px] font-bold text-amber-200 tabular-nums">
-                            x{heroCombo}
-                          </span>
-                        )}
-                        <KaiMascotCanvas
-                          state={companion.state}
-                          size={112}
-                          intensity="lively"
-                          micLevel={micLevel}
-                          reaction={heroReaction}
-                          overdrive={heroOverdrive}
-                          combo={heroCombo}
-                          pointerNorm={heroPointer}
-                          interactive
-                          onInteract={(kind) => playWithHero(kind)}
-                          className="relative z-10 kai-float"
-                        />
-                        </div>
-
-                      {/* Speech / Quip Pill */}
-                      <div className="mt-2 px-3.5 py-1 rounded-full bg-[#151926] border border-amber-400/25 text-[11.5px] text-amber-100 shadow-lg max-w-md transition-all">
-                        {heroQuip}
-                      </div>
-
-                      {/* Playable Interaction Dock */}
-                        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
-                        <button
-                          onClick={() => playWithHero("boop")}
-                          className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
-                        >
-                          <Heart className="w-3 h-3 text-rose-400" /> Boop
-                        </button>
-                        <button
-                          onClick={() => playWithHero("dance")}
-                          className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-cyan-500/20 border border-white/10 hover:border-cyan-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
-                        >
-                          <Music className="w-3 h-3 text-cyan-300" /> Dance
-                        </button>
-                        <button
-                          onClick={() => playWithHero("chai")}
-                          className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
-                        >
-                          <Coffee className="w-3 h-3 text-amber-300" /> Chai
-                        </button>
-                        <button
-                          onClick={() => playWithHero("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
-                          className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-[11px] text-slate-200 flex items-center gap-1 transition"
-                        >
-                          <Laugh className="w-3 h-3 text-emerald-300" /> Joke
-                        </button>
-                        <button
-                          onClick={() => playWithHero("overdrive")}
-                          className="px-2.5 py-1 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 text-[11px] text-cyan-200 flex items-center gap-1 transition"
-                        >
-                          <Zap className="w-3 h-3 text-cyan-300" /> Overdrive
-                        </button>
+                        <div className="relative rounded-3xl border border-white/10 bg-[#11141d]/92 px-7 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.35)]">
+                          <KaiMascotCanvas
+                            state={companion.state}
+                            size={104}
+                            intensity="normal"
+                            micLevel={micLevel}
+                            reaction={heroReaction}
+                            overdrive={heroOverdrive}
+                            combo={heroCombo}
+                            pointerNorm={heroPointer}
+                            interactive
+                            onInteract={(kind) => playWithHero(kind)}
+                            className="relative z-10"
+                          />
                         </div>
                       </div>
 
                       <div className="mt-4 text-center">
-                        <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white sm:text-[28px]">What should we get done?</h1>
+                        <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white sm:text-[28px]">What can I help with?</h1>
                         <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-400 sm:text-sm">
                           Ask naturally. KAI can plan multi-step work, operate Windows, and explain what it is doing in{" "}
                           <span className="font-medium text-amber-200">English, ગુજરાતી, or हिन्दी</span>.
@@ -1641,34 +1580,25 @@ export const MainApp: React.FC = () => {
 
                       <div className="mt-5 flex items-center gap-3 text-[10px] uppercase tracking-[0.18em] text-slate-500">
                         <span className="h-px flex-1 bg-white/10" />
-                        <span>Try a starting point</span>
+                        <span>Suggestions</span>
                         <span className="h-px flex-1 bg-white/10" />
                       </div>
 
                       <div className="mt-3 grid w-full grid-cols-1 gap-2 text-left sm:grid-cols-2">
                         {HOME_SUGGESTIONS.map((suggestion) => {
                           const Icon = suggestion.icon;
-                          const tone =
-                            suggestion.tone === "amber"
-                              ? "text-amber-300 bg-amber-400/10 border-amber-300/20 group-hover:border-amber-300/50"
-                              : suggestion.tone === "cyan"
-                                ? "text-cyan-300 bg-cyan-400/10 border-cyan-300/20 group-hover:border-cyan-300/50"
-                                : suggestion.tone === "emerald"
-                                  ? "text-emerald-300 bg-emerald-400/10 border-emerald-300/20 group-hover:border-emerald-300/50"
-                                  : "text-orange-300 bg-orange-500/10 border-orange-400/20 group-hover:border-orange-400/50";
                           return (
                             <button
                               key={suggestion.title}
                               onClick={() => void handleSend(suggestion.prompt)}
-                              className={"group flex min-h-[86px] items-start gap-3 rounded-2xl border border-white/10 bg-[#0e1119]/75 p-3 text-left transition hover:-translate-y-0.5 hover:bg-white/[0.07] hover:shadow-[0_10px_28px_rgba(0,0,0,0.22)]"}
+                              className="group flex min-h-[86px] items-start gap-3 rounded-2xl border border-white/10 bg-[#0e1119]/75 p-3 text-left transition-colors hover:border-white/20 hover:bg-white/[0.05]"
                             >
-                              <span className={"mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border " + tone}>
+                              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition-colors group-hover:border-amber-300/40 group-hover:text-amber-200">
                                 <Icon className="h-4 w-4" />
                               </span>
                               <span className="min-w-0">
                                 <span className="flex items-center gap-1 text-xs font-semibold text-slate-100">
                                   {suggestion.title}
-                                  <span className="text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-slate-300">↗</span>
                                 </span>
                                 <span className="mt-1 block text-[11px] leading-relaxed text-slate-400">{suggestion.description}</span>
                               </span>

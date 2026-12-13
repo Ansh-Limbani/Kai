@@ -5,32 +5,26 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Coffee,
   Eye,
   Flame,
   FolderOpen,
   Gamepad2,
-  Heart,
-  Laugh,
   Loader2,
   Maximize2,
   Mic,
   MicOff,
   Moon,
-  Music,
   Send,
   Settings,
   Sparkles,
   Volume2,
   VolumeX,
   X,
-  Zap,
 } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import {
   CORNER_IDLE_WHISPERS,
-  FUNNY_JOKES_MULTILINGUAL,
   pickRandomQuip,
   REACTION_RESPONSES,
   WITTY_IDLE_QUIPS,
@@ -65,7 +59,7 @@ export const CompanionApp: React.FC = () => {
   const [settings, setSettings] = useState<KaiFullSettings | null>(null);
   const [companion, setCompanion] = useState<CompanionLiveStatus>({
     state: "idle",
-    message: "Hi, I'm KAI! I'm here to help you.",
+    message: "Ready.",
   });
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [micLevel, setMicLevel] = useState(0);
@@ -358,7 +352,7 @@ export const CompanionApp: React.FC = () => {
         // ignore storage errors
       }
     }
-    triggerPlayReaction("catch", cyan ? "Cyan Turbo Ember! +3 ⚡" : undefined);
+    triggerPlayReaction("catch", cyan ? "Bonus ember +3" : undefined);
   };
 
   // Gently enter sleeping state after prolonged inactivity when idle
@@ -999,9 +993,7 @@ export const CompanionApp: React.FC = () => {
             onClick={() => {
               if (showBubble) setPanelOpen(true);
             }}
-            className={`max-w-[360px] px-4 py-2.5 rounded-full bg-[#11141d]/92 backdrop-blur-xl border ${
-              overdrive ? "border-cyan-400/50 shadow-[0_10px_30px_rgba(34,211,238,0.28)]" : "border-white/12 shadow-[0_10px_30px_rgba(0,0,0,0.48)]"
-            } flex items-center gap-2.5 transition-all duration-200 ${
+            className={`max-w-[360px] px-4 py-2.5 rounded-full bg-[#11141d]/92 backdrop-blur-xl border border-white/12 shadow-[0_10px_30px_rgba(0,0,0,0.35)] flex items-center gap-2.5 transition-all duration-200 ${
               showBubble
                 ? "pointer-events-auto opacity-100 translate-y-0 scale-100 cursor-pointer hover:border-amber-400/45"
                 : "pointer-events-none opacity-0 translate-y-2 scale-95"
@@ -1010,7 +1002,6 @@ export const CompanionApp: React.FC = () => {
             {bubbleIcon}
             <div className="text-[12.5px] leading-snug text-slate-100">
               <span className="font-semibold text-white">KAI</span>
-              {overdrive && <span className="ml-1.5 px-1.5 py-0.2 rounded bg-cyan-400/20 text-cyan-300 text-[9.5px] font-bold">OVERDRIVE</span>}
               <span className="mx-1.5 text-slate-500">•</span>
               <span className="text-slate-200">{companion.message}</span>
             </div>
@@ -1037,73 +1028,37 @@ export const CompanionApp: React.FC = () => {
           }}
           className="pointer-events-auto relative flex flex-col items-center gap-1"
         >
-          {/* Floating Play Dock shown on hover when not open */}
+          {/* Hover actions */}
           {hoverMascot && !panelOpen && (
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="kai-animate-in flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-[#0f121a]/94 backdrop-blur-xl border border-amber-400/30 shadow-xl"
+              className="kai-animate-in flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-[#0f121a]/94 backdrop-blur-xl border border-white/12 shadow-lg"
             >
-              <button
-                onClick={() => triggerPlayReaction("boop")}
-                title="Boop KAI (5x for Overdrive!)"
-                className="p-1 rounded-full hover:bg-amber-500/25 text-amber-300 transition flex items-center gap-0.5"
-              >
-                <Heart className="w-3 h-3" />
-                {combo > 1 && <span className="text-[9px] font-bold text-amber-200 tabular-nums">x{combo}</span>}
-              </button>
-              <button
-                onClick={() => triggerPlayReaction("dance")}
-                title="Dance!"
-                className="p-1 rounded-full hover:bg-cyan-500/25 text-cyan-300 transition"
-              >
-                <Music className="w-3 h-3" />
-              </button>
               <button
                 onClick={() => {
                   setGameActive((g) => !g);
                   if (!gameActive) {
                     setGameScore(0);
                     setBubbleVisible(true);
-                    setCompanion((prev) => ({ ...prev, message: "Ember Catch started! Tap glowing embers!" }));
+                    setCompanion((prev) => ({ ...prev, message: "Game started." }));
                   }
                 }}
-                title="Play Ember Catch mini-game"
+                title="Toggle ember game"
                 className={`p-1 rounded-full transition ${
-                  gameActive ? "bg-amber-500/30 text-amber-200" : "hover:bg-amber-500/25 text-amber-300"
+                  gameActive ? "bg-white/15 text-slate-100" : "hover:bg-white/10 text-slate-300"
                 }`}
               >
                 <Gamepad2 className="w-3 h-3" />
-              </button>
-              <button
-                onClick={() => triggerPlayReaction("chai")}
-                title="Serve Masala Chai"
-                className="p-1 rounded-full hover:bg-amber-500/25 text-orange-300 transition"
-              >
-                <Coffee className="w-3 h-3" />
-              </button>
-              <button
-                onClick={() => triggerPlayReaction("giggle", pickRandomQuip(FUNNY_JOKES_MULTILINGUAL))}
-                title="Multilingual joke"
-                className="p-1 rounded-full hover:bg-emerald-500/25 text-emerald-300 transition"
-              >
-                <Laugh className="w-3 h-3" />
               </button>
               <button
                 onClick={() => {
                   setPanelOpen(true);
                   void handleSend("Inspect what is currently visible on my screen and tell me the next helpful step.");
                 }}
-                title="Instant Screen Eye"
-                className="p-1 rounded-full hover:bg-cyan-500/25 text-cyan-300 transition"
+                title="Inspect the screen"
+                className="p-1 rounded-full hover:bg-white/10 text-slate-300 transition"
               >
                 <Eye className="w-3 h-3" />
-              </button>
-              <button
-                onClick={() => activateOverdrive()}
-                title="Trigger Solar Overdrive!"
-                className="p-1 rounded-full hover:bg-cyan-500/30 text-yellow-300 transition"
-              >
-                <Zap className="w-3 h-3" />
               </button>
             </div>
           )}
@@ -1129,7 +1084,7 @@ export const CompanionApp: React.FC = () => {
               e.preventDefault();
               setContextMenuOpen((o) => !o);
             }}
-            title="Click to chat · Hover for Play Dock & Ember Game · Shift+Click for Overdrive · Double-click for Studio · Drag to move"
+            title="Click to chat · Double-click for Studio · Drag to move"
             className="relative cursor-grab active:cursor-grabbing group"
           >
             {/* Visible microphone indicator badge on mascot when active */}

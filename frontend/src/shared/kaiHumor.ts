@@ -29,124 +29,65 @@ export type MascotMoodState =
   | "sleeping"
   | "offline";
 
+// Short status lines only. No emoji, no hype.
 export const WITTY_IDLE_QUIPS: readonly string[] = [
-  "Ready when you are! Hover me to play ✨",
-  "Running 100% cloud-cool — zero laptop oven today ❄️",
-  "Speak English, ગુજરાતી, or हिन्दी — I speak all three!",
-  "બસ બોલો — એકસાથે ૨-૩ કામ પણ ફટાફટ થઈ જશે! ⚡",
-  "Currently guarding the corner like a cozy solar spirit 🔥",
-  "Mini sub-workers standing by like caffeinated interns ⚡",
+  "Ready.",
+  "Idle. Waiting for a command.",
+  "English, ગુજરાતી and हिन्दी are supported.",
+  "Multiple tasks can run in parallel.",
 ];
 
 export const CORNER_IDLE_WHISPERS: Record<IdleBehavior, readonly string[]> = {
   none: WITTY_IDLE_QUIPS,
-  chai: [
-    "Sipping masala chai in the corner ☕✨",
-    "ગરમાગરમ ચા બ્રેક! Ready when you need me ☕",
-  ],
-  juggle: [
-    "Juggling tiny solar sparks... wanna play Ember Catch? 🔥",
-    "Warming up the pixels — click me to play!",
-  ],
-  stretch: [
-    "Quick flame stretch! 🙆✨",
-    "Keeping those 60fps reflexes sharp...",
-  ],
-  peek: [
-    "Peeking at your workspace — need a hand? 👀",
-    "All quiet in the corner... ready for action!",
-  ],
+  chai: ["On a short break.", "ચા બ્રેક."],
+  juggle: ["Idle animation.", "Warming up the pixels."],
+  stretch: ["Stretching.", "Keeping the frame rate steady."],
+  peek: ["Watching the workspace.", "Standing by."],
 };
 
 export const WITTY_WORKING_QUIPS: Record<string, readonly string[]> = {
   thinking: [
-    "Booting chaotic brilliance...",
-    "Connecting braincells via fiber optics...",
-    "સમજી રહી છું — એક જ સેકન્ડ... ✨",
-    "Translating brilliance at Mach 5...",
+    "Thinking.",
+    "Processing the request.",
+    "સમજી રહી છું...",
   ],
   working: [
-    "Speedrunning that task — laptop fans staying icy ❄️",
-    "Deploying tiny digital ninjas...",
-    "કામ ચાલુ છે — બસ હમણાં પૂરું! ⚡",
-    "Herding Windows apps like a pro!",
+    "Working on the task.",
+    "Running the requested steps.",
+    "કામ ચાલુ છે.",
   ],
   listening: [
-    "All ears! Talk fast, I can take it 🎙️",
-    "સાંભળું છું — ગુજરાતી, હિન્દી કે English બોલો! 🎙️",
-    "Mic hot, brain cool! Lay it on me.",
+    "Listening.",
+    "સાંભળું છું - ગુજરાતી, હિન્દી કે English બોલો.",
+    "Microphone active.",
   ],
-  speaking: [
-    "Dropping concise wisdom 🔊",
-    "Speaking short & sweet...",
-  ],
-  success: [
-    "Nailed it! High-five? ✨",
-    "કામ ફટાફટ પૂરું થઈ ગયું! ✨",
-    "Mission accomplished — smoother than butter!",
-  ],
+  speaking: ["Speaking.", "Reading the reply aloud."],
+  success: ["Done.", "કામ પૂરું થયું.", "Task completed."],
   error: [
-    "Oof, tripped on a digital shoelace — check details!",
-    "Tiny glitch gremlin spotted! Wanna retry?",
+    "Something went wrong. Check the details.",
+    "The task failed. You can retry.",
   ],
-  sleeping: [
-    "Power-napping... poke my halo to wake me 💤",
-    "Dreaming in Gujarati & Python...",
-  ],
-  offline: [
-    "Waking up the backend hamsters...",
-  ],
+  sleeping: ["Idle.", "Waiting."],
+  offline: ["Waiting for the backend."],
 };
 
 export const REACTION_RESPONSES: Record<Exclude<MascotReaction, "none">, readonly string[]> = {
-  boop: [
-    "Boop! Hey, watch the flame crown! 😆",
-    "Hehe! Keep booping for Solar Overdrive ✨",
-    "અરે વાહ! Cute boop detected! 🧡",
-    "Boop registered — +10% sparkle boost!",
-  ],
-  dance: [
-    "Zero-gravity disco mode engaged! 💃🔥",
-    "Look at these pixel moves — 60fps garba!",
-    "નવરાત્રી vibes activated! 🕺✨",
-    "Vibing while keeping your CPU cool!",
-  ],
-  spark: [
-    "Overclocking cuteness — no GPU harmed! ⚡",
-    "Bzzzt! That tickles my flame twin-tails!",
-    "Cloud turbo sparkle beam! 🌟",
-  ],
-  giggle: [
-    "Stoppp that tickles! 😂",
-    "Haha! મજા આવી ગઈ! Ask me something cool!",
-    "Hihihi — best human on Windows right here!",
-  ],
-  treat: [
-    "Yum! Digital jalebi-fafda fuel acquired! 🥨✨",
-    "चाय + बिस्किट break = instant 2x intelligence ☕",
-    "વાહ! જલેબી-ફાફડાથી ફુલ એનર્જી આવી ગઈ! 🔥",
-  ],
-  chai: [
-    "Masala chai acquired — feeling unstoppable! ☕🧡",
-    "ગરમ ચા + Python = pure happiness ☕✨",
-  ],
-  catch: [
-    "Nice catch! ⚡🔥",
-    "જોરદાર કેચ! Keep the combo going! ✨",
-    "Solar ember snagged — +100 style points!",
-  ],
-  overdrive: [
-    "SOLAR OVERDRIVE! 🔥⚡ ગુજરાતી + AI turbo engaged!!",
-    "MAX FLAME COMBO UNLOCKED! Pure Solar Ember power! 🌟🚀",
-  ],
+  boop: ["Hello.", "Ready for the next command.", "અરે વાહ."],
+  dance: ["Motion is just for fun.", "Still working underneath.", "નવરાત્રી vibes."],
+  spark: ["Spark.", "Small burst of energy."],
+  giggle: ["Heh.", "મજા આવી ગઈ."],
+  treat: ["Thanks.", "જલેબી-ફાફડા મળ્યા."],
+  chai: ["Chai break.", "ગરમ ચા મળી."],
+  catch: ["Caught.", "જોરદાર કેચ."],
+  overdrive: ["Overdrive.", "ગુજરાતી + AI turbo."],
 };
 
 export const FUNNY_JOKES_MULTILINGUAL: readonly string[] = [
-  "Why did the laptop stay cool? Because KAI outsourced the heavy lifting to the cloud ❄️😎",
-  "તમે ખાલી બોલો — ગુજરાતીમાં બોલો કે English માં, બધું ફટાફટ થઈ જશે! 🚀",
-  "ભાઈ, એકસાથે ત્રણ કામ આપો — મારા mini sub-workers ચા પીધા વગર પૂરા કરી દેશે! ⚡",
-  "My superpowers: finding your missing window faster than you can say 'where is that tab' 👀",
-  "गुजराती, हिंदी या English — मेरी डिक्शनरी में 'impossible' सिर्फ़ 404 होता है 😉",
+  "The laptop stays cool: the heavy work runs in the cloud.",
+  "તમે ગુજરાતીમાં બોલો કે English માં - કમાન્ડ સ્વીકારે છે.",
+  "Mini sub-workers handle parallel tasks.",
+  "Finding that missing window faster than you can say 'where is that tab'.",
+  "गुजराती, हिंदी या English - तीनों सपोर्टेड हैं.",
 ];
 
 export function pickRandomQuip(list: readonly string[], seedIndex?: number): string {
