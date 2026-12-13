@@ -57,7 +57,6 @@ import type {
   ConfirmationRequest,
   ConversationItem,
   KaiFullSettings,
-  MascotState,
   MemoryItem,
   ProjectItem,
   TaskItem,
@@ -69,26 +68,6 @@ import { SettingsPanel } from "./SettingsPanel";
 import { TaskActivityCard } from "./TaskActivityCard";
 
 type NavView = "chat" | "memory" | "tasks" | "settings";
-
-const COMPANION_STATE_META: Record<MascotState, { label: string; tone: string; dot: string }> = {
-  idle: { label: "Ready", tone: "border-emerald-400/25 bg-emerald-400/10 text-emerald-200", dot: "bg-emerald-300" },
-  listening: { label: "Listening", tone: "border-amber-400/30 bg-amber-400/10 text-amber-200", dot: "bg-amber-300 animate-pulse" },
-  transcribing: { label: "Transcribing", tone: "border-amber-400/30 bg-amber-400/10 text-amber-200", dot: "bg-amber-300 animate-pulse" },
-  thinking: { label: "Thinking", tone: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200", dot: "bg-cyan-300 animate-pulse" },
-  understanding: { label: "Understanding", tone: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200", dot: "bg-cyan-300 animate-pulse" },
-  planning: { label: "Planning", tone: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200", dot: "bg-cyan-300 animate-pulse" },
-  executing: { label: "Executing", tone: "border-amber-400/30 bg-amber-400/10 text-amber-200", dot: "bg-amber-300 animate-pulse" },
-  working: { label: "Working", tone: "border-amber-400/30 bg-amber-400/10 text-amber-200", dot: "bg-amber-300 animate-pulse" },
-  verifying: { label: "Verifying", tone: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200", dot: "bg-cyan-300 animate-pulse" },
-  speaking: { label: "Speaking", tone: "border-violet-400/25 bg-violet-400/10 text-violet-200", dot: "bg-violet-300 animate-pulse" },
-  waiting_approval: { label: "Waiting for approval", tone: "border-amber-400/35 bg-amber-400/10 text-amber-200", dot: "bg-amber-300" },
-  paused: { label: "Paused", tone: "border-slate-400/25 bg-slate-400/10 text-slate-300", dot: "bg-slate-300" },
-  success: { label: "Done", tone: "border-emerald-400/25 bg-emerald-400/10 text-emerald-200", dot: "bg-emerald-300" },
-  error: { label: "Needs attention", tone: "border-rose-400/30 bg-rose-400/10 text-rose-200", dot: "bg-rose-300" },
-  notification: { label: "Notification", tone: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200", dot: "bg-cyan-300" },
-  sleeping: { label: "Sleeping", tone: "border-slate-400/20 bg-slate-400/5 text-slate-400", dot: "bg-slate-500" },
-  dragging: { label: "Moving", tone: "border-slate-400/25 bg-slate-400/10 text-slate-300", dot: "bg-slate-300" },
-};
 
 const HOME_SUGGESTIONS = [
   {
@@ -1496,46 +1475,6 @@ export const MainApp: React.FC = () => {
                     className="py-2 flex flex-col items-center text-center space-y-3 kai-animate-in"
                   >
                     <div className="w-full max-w-2xl rounded-[26px] border border-white/10 bg-[linear-gradient(135deg,rgba(245,158,11,0.10),rgba(17,20,29,0.92)_42%,rgba(34,211,238,0.06))] px-5 py-4 sm:px-7 sm:py-5 shadow-[0_24px_70px_rgba(0,0,0,0.28)]">
-                      <div className="flex flex-wrap items-center justify-center gap-2 text-[10px] uppercase tracking-[0.16em] text-slate-400">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${COMPANION_STATE_META[companion.state]?.tone ?? COMPANION_STATE_META.idle.tone}`}
-                          title={companion.message || undefined}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${COMPANION_STATE_META[companion.state]?.dot ?? COMPANION_STATE_META.idle.dot}`}
-                          />
-                          {COMPANION_STATE_META[companion.state]?.label ?? "Ready"}
-                        </span>
-                        <span className="rounded-full border border-white/10 bg-black/15 px-2.5 py-1">
-                          {settings?.ai.provider || "Cloud AI"} {configuredProviders.length > 0 ? "· connected" : "· add a key in Settings"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void kaiApi.getVoiceHealth(true).then((h) => {
-                              setAudioHealth(h);
-                              setPermissionPrompt({
-                                kind: "microphone",
-                                reason: h.reason || "Check microphone & speaker permissions below.",
-                                health: h,
-                              });
-                            });
-                          }}
-                          className={`rounded-full border px-2.5 py-1 transition cursor-pointer ${
-                            audioHealth?.needs_attention
-                              ? "border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-                              : "border-white/10 bg-black/15 text-slate-300 hover:border-amber-400/40"
-                          }`}
-                          title="Check microphone and speaker permissions"
-                        >
-                          {audioHealth?.needs_attention ? "Audio / Mic Permission Needed" : "Mic & Speaker Check"}
-                        </button>
-                        {projects.length > 0 && (
-                          <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-amber-200">
-                            {projects.length} project{projects.length === 1 ? "" : "s"} attached
-                          </span>
-                        )}
-                      </div>
 
                       {/* Mascot stage */}
                       <div className="relative mt-4 flex flex-col items-center">

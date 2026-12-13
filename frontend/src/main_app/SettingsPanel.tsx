@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Cpu, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2, Zap } from "lucide-react";
+import { Bot, Cpu, ExternalLink, KeyRound, Mic, Monitor, RefreshCw, ShieldCheck, Sparkles, Volume2, Zap } from "lucide-react";
 import { KaiMascotCanvas } from "../mascot/KaiMascotCanvas";
 import { kaiApi } from "../shared/api";
 import { playKaiSound } from "../shared/kaiSound";
@@ -7,7 +7,6 @@ import { listMonitors, openOsPermissionSettings, type MonitorInfo } from "../sha
 import type {
   AnimationIntensity,
   AudioHealthStatus,
-  GujaratiIntentModelStatus,
   KaiFullSettings,
   MascotState,
   VoiceSettings,
@@ -24,6 +23,16 @@ interface SettingsPanelProps {
 }
 
 type SettingsTab = "companion" | "voice" | "ai" | "permissions";
+
+// Where to create an API key for each supported provider.
+const PROVIDER_KEY_URLS: Record<string, string> = {
+  Anthropic: "https://console.anthropic.com/settings/keys",
+  Gemini: "https://aistudio.google.com/app/apikey",
+  Groq: "https://console.groq.com/keys",
+  NVIDIA: "https://build.nvidia.com/settings/api-keys",
+  OpenAI: "https://platform.openai.com/api-keys",
+  OpenRouter: "https://openrouter.ai/keys",
+};
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
@@ -49,16 +58,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [loadingModels, setLoadingModels] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingModel, setTestingModel] = useState(false);
-  const [trainingStats, setTrainingStats] = useState<{
-    total: number;
-    by_language: Record<string, number>;
-    gujarati_intent_model?: GujaratiIntentModelStatus;
-  } | null>(null);
-  const [trainingBusy, setTrainingBusy] = useState(false);
-  const [trainingNotice, setTrainingNotice] = useState("");
-  const [teachUtterance, setTeachUtterance] = useState("");
-  const [teachTool, setTeachTool] = useState("launch_application");
-  const [teachIntent, setTeachIntent] = useState("");
   const [testingGuVoice, setTestingGuVoice] = useState(false);
   const [audioHealth, setAudioHealth] = useState<AudioHealthStatus | null>(null);
   const [audioCheckBusy, setAudioCheckBusy] = useState(false);
@@ -74,45 +73,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       setAudioStatusMsg(err instanceof Error ? err.message : "Could not check audio permissions.");
     } finally {
       setAudioCheckBusy(false);
-    }
-  };
-
-  const refreshTrainingStats = async () => {
-    try {
-      const s = await kaiApi.getTrainingStats();
-      setTrainingStats({
-        total: s.total,
-        by_language: s.by_language,
-        gujarati_intent_model: s.gujarati_intent_model,
-      });
-    } catch {
-      // Ignore stats fetch error when backend is warming up
-    }
-  };
-
-  const runTrainingAction = async (
-    pendingMessage: string,
-    action: () => Promise<{ message?: string; error?: string; gujarati_intent_model?: GujaratiIntentModelStatus }>,
-    fallbackMessage: string,
-    refreshStats = true
-  ) => {
-    setTrainingBusy(true);
-    setTrainingNotice(pendingMessage);
-    try {
-      const res = await action();
-      setTrainingNotice(res.message || res.error || fallbackMessage);
-      if (res.gujarati_intent_model) {
-        setTrainingStats((prev) =>
-          prev ? { ...prev, gujarati_intent_model: res.gujarati_intent_model } : prev
-        );
-      }
-      if (refreshStats) {
-        await refreshTrainingStats();
-      }
-    } catch (err) {
-      setTrainingNotice(err instanceof Error ? err.message : "Training request failed.");
-    } finally {
-      setTrainingBusy(false);
     }
   };
 
@@ -132,7 +92,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     void kaiApi.getVoices().then(setVoices).catch(() => {});
     void loadDevices();
     void refreshAudioHealth(false);
-    void refreshTrainingStats();
     void listMonitors().then(setMonitors).catch(() => {});
   }, []);
 
@@ -940,190 +899,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
-          <div className="p-4 rounded-xl bg-[#11141D]/90 border border-white/10 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="space-y-1">
-                <div className="font-medium text-slate-100 flex flex-wrap items-center gap-2">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Indic Self-Training Studio (Gujarati & Hindi)</span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px]">
-                    Zero Local GPU Heat
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  Syncs Gujarati web corpora (GitHub, Wikipedia & lexicon), trains KAI&apos;s instant zero-GPU Gujarati (<span className="text-slate-200">ગુજરાતી</span>) intent classifier, and supports free cloud AI + Google Colab JSONL export.
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(() => {
-                  const model = trainingStats?.gujarati_intent_model;
-                  if (model?.loaded) {
-                    const rawAcc = model.validation_accuracy ?? 0;
-                    const pct = (rawAcc <= 1 ? rawAcc * 100 : rawAcc).toFixed(1);
-                    return (
-                      <span
-                        title={model.model_type || "Gujarati Intent Classifier"}
-                        className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10.5px] font-medium tabular-nums"
-                      >
-                        Intent Model: {pct}% acc · {model.labels_count ?? 0} intents
-                      </span>
-                    );
-                  }
-                  return (
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#161820] border border-white/10 text-slate-400 text-[10.5px]">
-                      Intent Model: Not trained
-                    </span>
-                  );
-                })()}
-                {trainingStats && (
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 text-[10.5px] tabular-nums">
-                    {trainingStats.total} trained examples
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                disabled={trainingBusy}
-                onClick={() =>
-                  void runTrainingAction(
-                    "Syncing Gujarati web & lexicon corpus and retraining local intent classifier...",
-                    () =>
-                      kaiApi.trainBrowserCorpus({
-                        include_github: true,
-                        include_wikipedia: true,
-                        include_lexicon: true,
-                      }),
-                    "Gujarati web + local training complete."
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 disabled:cursor-not-allowed border border-amber-400/45 text-amber-200 text-[11px] font-semibold transition"
-              >
-                {trainingBusy ? "Training..." : "Train Gujarati (Web + Local)"}
-              </button>
-              <button
-                disabled={trainingBusy}
-                onClick={() =>
-                  void runTrainingAction(
-                    "Training local zero-GPU Gujarati intent classifier from KAI training bank...",
-                    () => kaiApi.trainGujaratiLocal(),
-                    "Local Gujarati intent classifier trained."
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 disabled:cursor-not-allowed border border-cyan-400/35 text-cyan-200 text-[11px] font-medium transition"
-              >
-                Train Local Classifier
-              </button>
-              <button
-                disabled={trainingBusy}
-                onClick={() =>
-                  void runTrainingAction(
-                    "Asking ChatGPT Desktop (free web) to generate Gujarati/Hindi training data...",
-                    () => kaiApi.generateIndicTraining({ source: "chatgpt_desktop", count: 12 }),
-                    "Done."
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-400/35 text-emerald-200 text-[11px] font-medium transition"
-              >
-                Train via ChatGPT (Free)
-              </button>
-              <button
-                disabled={trainingBusy}
-                onClick={() =>
-                  void runTrainingAction(
-                    "Generating Gujarati & Hindi pairs via free cloud AI (laptop fans staying frosty)...",
-                    () => kaiApi.generateIndicTraining({ source: "cloud_free", count: 14 }),
-                    "Done."
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-[#161820] hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed border border-cyan-400/30 text-cyan-200 text-[11px] font-medium transition"
-              >
-                Train via Free Cloud AI
-              </button>
-              <button
-                disabled={trainingBusy}
-                onClick={() =>
-                  void runTrainingAction(
-                    "Exporting ChatML JSONL + Free Cloud Colab QLoRA notebook script...",
-                    () => kaiApi.exportFinetuneDataset(),
-                    "Exported.",
-                    false
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-[#161820] hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed border border-white/12 text-amber-200 text-[11px] transition"
-              >
-                Export Colab Cloud JSONL
-              </button>
-            </div>
-            {trainingNotice && <div className="text-[11px] text-amber-200/90">{trainingNotice}</div>}
-
-            <div className="pt-2.5 border-t border-white/8 space-y-2">
-              <div className="text-[11px] font-medium text-slate-300">
-                Teach Custom Gujarati / Gujlish Voice Phrase
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  value={teachUtterance}
-                  onChange={(e) => setTeachUtterance(e.target.value)}
-                  placeholder="e.g. બ્રાઉઝર ખોલી આપ / vs code chalu kar"
-                  className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
-                />
-                <select
-                  value={teachTool}
-                  onChange={(e) => setTeachTool(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#161820] border border-white/10 text-[11px] text-slate-100"
-                >
-                  <option value="launch_application">launch_application</option>
-                  <option value="close_application">close_application</option>
-                  <option value="send_app_message">send_app_message</option>
-                  <option value="send_discord_dm">send_discord_dm</option>
-                  <option value="control_media">control_media</option>
-                  <option value="get_system_info">get_system_info</option>
-                  <option value="capture_screenshot">capture_screenshot</option>
-                  <option value="read_screen">read_screen</option>
-                  <option value="research_web">research_web</option>
-                  <option value="search_web">search_web</option>
-                  <option value="schedule_timer">schedule_timer</option>
-                  <option value="remember_fact">remember_fact</option>
-                  <option value="open_folder">open_folder</option>
-                </select>
-                <div className="flex gap-1.5">
-                  <input
-                    value={teachIntent}
-                    onChange={(e) => setTeachIntent(e.target.value)}
-                    placeholder="English intent (optional)"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
-                  />
-                  <button
-                    type="button"
-                    disabled={trainingBusy || !teachUtterance.trim()}
-                    onClick={() => {
-                      const utt = teachUtterance.trim();
-                      if (!utt) return;
-                      void runTrainingAction(
-                        "Teaching phrase & updating Gujarati voice model...",
-                        async () => {
-                          const r = await kaiApi.teachPhrase({
-                            utterance: utt,
-                            tool_name: teachTool,
-                            normalized_intent: teachIntent.trim() || utt,
-                          });
-                          await kaiApi.trainGujaratiLocal();
-                          setTeachUtterance("");
-                          setTeachIntent("");
-                          return r;
-                        },
-                        "Phrase learned & Gujarati classifier updated."
-                      );
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-[11px] shrink-0"
-                  >
-                    Teach
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
 
           <div className="p-4 rounded-xl bg-black/25 border border-white/8 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1156,6 +931,40 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </button>
             </div>
             {keyStatus && <div className="text-emerald-400 text-[11px]">{keyStatus}</div>}
+            <div className="pt-1 space-y-1.5">
+              <div className="text-[11px] text-slate-400">Get an API key (opens the provider's page):</div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.keys(providerCatalog)
+                  .filter((p) => p !== "Custom" && p !== "Ollama")
+                  .map((p) => {
+                    const saved = configuredProviders.includes(p.toLowerCase());
+                    const href = PROVIDER_KEY_URLS[p];
+                    if (saved) {
+                      return (
+                        <span
+                          key={p}
+                          className="px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-400/20 text-[10.5px] text-emerald-300"
+                        >
+                          {p} · saved
+                        </span>
+                      );
+                    }
+                    if (!href) return null;
+                    return (
+                      <a
+                        key={p}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={`Get a ${p} API key`}
+                        className="px-2 py-1 rounded-md bg-white/[0.04] border border-white/10 hover:border-amber-300/40 hover:text-amber-200 text-[10.5px] text-slate-300 flex items-center gap-1 transition-colors"
+                      >
+                        {p} <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    );
+                  })}
+              </div>
+            </div>
           </div>
         </div>
       )}
